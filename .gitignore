@@ -1,0 +1,13 @@
+.DS_Store
+.RData
+.Rhistory
+.Rproj.user/
+
+Website/
+
+*.rds
+*.RData
+.RDataTmp
+Thumbs.db
+~$*
+Malawi/L2SWBM/Malawi_Results_Outputs/Malawi_rds_csv_objects/

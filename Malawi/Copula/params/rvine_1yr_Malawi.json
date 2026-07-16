@@ -1,0 +1,21 @@
+{
+    "l2s_in_st": 1970,
+    "l2s_in_end": 1995,
+    "cal_0": 1970,
+    "cal_n": 1995,
+    "sim_0": 1989,
+    "sim_n": 2024,
+    "gen": 1000,
+    "horizon": 50,
+    "struct_name": "Rvine_1992_2017_MALAWIstruct.rds",
+    "psamp_name": "jSum.rds",
+    "samp_name": "jSum.rds",
+    "medInput": "L2SWBM_Medians_Table.csv",
+    "trial_name": "rvine_1yr_Malawi",
+    "trial_descrip": "Copula with a regular vine structure, basic, back to back. Lake Malawi!",
+    "window_length": 60,
+    "matching_window": 12,
+    "start_month": 1,
+    "plot.dir": "output/rvine_1yr_Malawi/plots",
+    "rds_objects.dir": "output/rvine_1yr_Malawi/rds_objects"
+}

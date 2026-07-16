@@ -1,0 +1,483 @@
+---
+title: "04_PER_Histograms_Plots"
+author: "Rachel Rubanguka Hoops; Updated by Hunter Wilkes"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r }
+
+# =========================
+# USER ONLY CHANGES THESE **TWO** LINES
+# =========================
+main_directory <- "/path/to/Malawi/L2SWBM"
+#main_directory <- "/Users/rrubangu/Library/CloudStorage/Dropbox-UniversityofMichigan/Rachel Hoops/Malawi_Final_Candidate_A/Malawi/L2SWBM"
+
+# When prompted at end of script, L2SWBM files necessary for the Copula
+# will be placed in a "data" subfolder of the directory specified below
+copula_directory <- "/path/to/Malawi/Copula"
+
+#copula_directory <- "/Users/rrubangu/Library/CloudStorage/Dropbox-UniversityofMichigan/Rachel Hoops/Malawi_Final_Candidate_A/Malawi/Copula"
+```
+
+```{r , warning=FALSE}
+
+################################################################################
+# PER_Histograms_Recreated.R
+# Recreated to match the saved result style shown in the reference figure
+################################################################################
+
+####################### 1. Import Required Libraries ############################
+library(lubridate)
+library(data.table)
+library(e1071)   # for skewness
+library(readxl)
+library(rjson)   # Read workflow_config.json
+
+
+
+
+####################### Load Workflow Configuration ############################
+
+workflow_config <- rjson::fromJSON(
+  file = file.path(main_directory, "Config", "workflow_config.json")
+)
+
+data_mode    <- workflow_config$data_mode
+is_synthetic <- workflow_config$is_synthetic
+label_prefix <- workflow_config$label_prefix
+plot_note    <- workflow_config$plot_note
+
+rds.dir <- file.path(
+  main_directory,
+  workflow_config$output_folder,
+  workflow_config$rds_csv_folder
+)
+
+plot_output_directory <- file.path(
+  main_directory,
+  workflow_config$output_folder,
+  workflow_config$plots_folder
+)
+
+# Synthetic title helper function
+synthetic_title <- function(x) {
+  if (isTRUE(is_synthetic)) {
+    paste0(x, " (synthetic)")
+  } else {
+    x
+  }
+}
+
+dir.create(plot_output_directory, recursive = TRUE, showWarnings = FALSE)
+
+cat("Data mode from workflow_config.json:", data_mode, "\n")
+
+####################### 3. Load Median (PMed, EMed, NRMed) Data #################
+
+medInput <- file.path(
+  rds.dir,
+  "L2SWBM_Medians_Table.csv"
+)
+
+if (!file.exists(medInput)) {
+  stop(
+    "Could not find L2SWBM_Medians_Table.csv. ",
+    "Run 03_L2SWBM_Medians_Table.Rmd before this script."
+  )
+}
+
+
+L2s.med <- as.matrix(
+  fread(medInput, header = TRUE, select = c("PMed", "EMed", "NRMed"))
+)
+
+####################### 4. Reshape Data #########################################
+
+# L2SWBM medians are already in mm/month
+L2s.med.rate <- L2s.med
+
+# Reshape to monthly P/E/NR columns
+PERyear <- matrix(t(L2s.med.rate), ncol = 36, byrow = TRUE)
+
+cols <- c(
+  "JanP","JanE","JanR","FebP","FebE","FebR",
+  "MarP","MarE","MarR","AprP","AprE","AprR",
+  "MayP","MayE","MayR","JunP","JunE","JunR",
+  "JulP","JulE","JulR","AugP","AugE","AugR",
+  "SepP","SepE","SepR","OctP","OctE","OctR",
+  "NovP","NovE","NovR","DecP","DecE","DecR"
+)
+colnames(PERyear) <- cols
+
+####################### 5. Compute Distribution Parameters ######################
+
+CDFs <- vector(mode = "list", length = 36)
+
+for (i in 1:12) {
+  pnum <- (3 * (i - 1)) + 1
+  enum <- (3 * (i - 1)) + 2
+  rnum <- (3 * (i - 1)) + 3
+
+  p <- PERyear[, pnum]
+  e <- PERyear[, enum]
+  r <- PERyear[, rnum]
+
+  p <- p[!is.na(p)]
+  e <- e[!is.na(e)]
+  r <- r[!is.na(r) & r > 0]
+
+  ## Precipitation: Gamma
+  x.bar_s <- mean(p, na.rm = TRUE)
+  theta_s <- log(x.bar_s) - mean(log(p), na.rm = TRUE)
+  shape_s <- 1 / (4 * theta_s) * (1 + sqrt(1 + 4 * theta_s / 3))
+  rate_s  <- shape_s / x.bar_s
+
+  CDFs[[pnum]] <- list(
+    model = "Gamma",
+    mean  = mean(p, na.rm = TRUE),
+    sd    = sd(p, na.rm = TRUE),
+    median = median(p, na.rm = TRUE),
+    skew  = skewness(p, na.rm = TRUE, type = 2),
+    shape = shape_s,
+    rate  = rate_s
+  )
+
+  ## Evaporation: Normal
+  CDFs[[enum]] <- list(
+    model = "Normal",
+    mean  = mean(e, na.rm = TRUE),
+    sd    = sd(e, na.rm = TRUE),
+    median = median(e, na.rm = TRUE),
+    skew  = skewness(e, na.rm = TRUE, type = 2),
+    mean_par = mean(e, na.rm = TRUE),
+    sd_par   = sd(e, na.rm = TRUE)
+  )
+
+  ## Runoff: Lognormal
+  CDFs[[rnum]] <- list(
+    model = "Lognormal",
+    mean  = mean(r, na.rm = TRUE),
+    sd    = sd(r, na.rm = TRUE),
+    median = median(r, na.rm = TRUE),
+    skew  = skewness(r, na.rm = TRUE, type = 2),
+    meanlog = mean(log(r), na.rm = TRUE),
+    sdlog   = sd(log(r), na.rm = TRUE)
+  )
+}
+
+####################### 6. Plot ################################################
+
+pdf_output_path <- file.path(
+  plot_output_directory,
+  "PERHist_2pages.pdf"
+)
+
+png_output_path1 <- file.path(
+  plot_output_directory,
+  "PERHist_page1.png"
+)
+
+png_output_path2 <- file.path(
+  plot_output_directory,
+  "PERHist_page2.png"
+)
+
+col_titles <- c("P (mm/month)", "E (mm/month)", "NR (mm/month)")
+
+plot_per_page <- function(page_set) {
+
+  par(
+    mfrow = c(6, 3),
+    mar   = c(1.5, 2.2, 1.2, 0.8),
+    oma   = c(2, 2, 4.5, 1),
+    bg    = "#E8E8E8"
+  )
+
+  month_labels <- month.abb[page_set]
+
+  for (row_idx in seq_along(page_set)) {
+    row_m <- page_set[row_idx]
+
+    for (comp in 1:3) {
+
+      i <- (row_m - 1) * 3 + comp
+      var_data <- PERyear[, i]
+      var_data <- var_data[!is.na(var_data)]
+
+      if (comp == 3) {
+        var_data <- var_data[var_data > 0]
+      }
+
+      curve_col <- if (comp == 1) "blue" else if (comp == 2) "#00DD00" else "black"
+
+      h <- hist(
+        var_data,
+        breaks = 8,
+        freq = FALSE,
+        plot = FALSE
+      )
+
+      xlims <- range(c(var_data, h$breaks), na.rm = TRUE)
+      y_top <- max(h$density, na.rm = TRUE) * 1.25
+
+      hist(
+        var_data,
+        breaks = 8,
+        freq = FALSE,
+        col = "#D9D9D9",
+        border = "#9E9E9E",
+        main = "",
+        xlab = "",
+        ylab = "",
+        xaxt = "s",
+        yaxt = "n",
+        xlim = xlims,
+        ylim = c(0, y_top)
+      )
+
+      seqx <- seq(xlims[1], xlims[2], length.out = 1000)
+
+      if (comp == 1) {
+        lines(
+          seqx,
+          dgamma(seqx, shape = CDFs[[i]]$shape, rate = CDFs[[i]]$rate),
+          col = curve_col, lwd = 2
+        )
+        panel_title <- "P (Precipitation) [mm/month]"
+      } else if (comp == 2) {
+        lines(
+          seqx,
+          dnorm(seqx, mean = CDFs[[i]]$mean_par, sd = CDFs[[i]]$sd_par),
+          col = curve_col, lwd = 2
+        )
+        panel_title <- "E (Evaporation) [mm/month]"
+      } else {
+        lines(
+          seqx,
+          dlnorm(seqx, meanlog = CDFs[[i]]$meanlog, sdlog = CDFs[[i]]$sdlog),
+          col = curve_col, lwd = 2
+        )
+        panel_title <- "NR (Net Runoff) [mm/month]"
+      }
+
+      abline(v = CDFs[[i]]$median, col = "red", lty = 2, lwd = 1.5)
+
+      if (row_idx == 1) {
+        mtext(col_titles[comp], side = 3, line = 0.3, cex = 1.2)
+      }
+
+      if (comp == 1) {
+        mtext(month_labels[row_idx], side = 2, line = 1.8, cex = 1.2)
+      }
+
+      txt <- paste0(
+        panel_title, "\n",
+        "Model: ", CDFs[[i]]$model, "\n",
+        "Mean: ", round(CDFs[[i]]$mean, 1),
+        " SD: ", round(CDFs[[i]]$sd, 1), "\n",
+        "Median: ", round(CDFs[[i]]$median, 1), "\n",
+        "Skewness: ", round(CDFs[[i]]$skew, 2)
+      )
+
+      if (comp == 1 && row_m >= 2 && row_m <= 10) {
+        text(
+          x = xlims[2] - 0.03 * diff(xlims),
+          y = y_top * 0.92,
+          labels = txt,
+          adj = c(1, 1),
+          cex = 0.75
+        )
+      } else if (comp == 1) {
+        text(
+          x = xlims[1] + 0.03 * diff(xlims),
+          y = y_top * 0.85,
+          labels = txt,
+          adj = c(0, 1),
+          cex = 0.75
+        )
+      } else {
+        text(
+          x = xlims[2] - 0.03 * diff(xlims),
+          y = y_top * 0.92,
+          labels = txt,
+          adj = c(1, 1),
+          cex = 0.75
+        )
+      }
+
+      box()
+    }
+  }
+
+  mtext(
+    synthetic_title("L2SWBM Fitted Component Distributions"),
+    outer = TRUE,
+    side = 3,
+    line = 2.7,
+    cex = 1.5
+  )
+
+if (isTRUE(is_synthetic) && nzchar(plot_note)) {
+  mtext(
+    plot_note,
+    outer = TRUE,
+    side = 3,
+    line = 1.3,
+    cex = 0.75
+  )
+}
+}
+
+# ---------------- PDF: keep 2 pages ----------------
+pdf(file = pdf_output_path, width = 12, height = 14, paper = "special")
+plot_per_page(1:6)
+plot_per_page(7:12)
+dev.off()
+
+# ---------------- PNG page 1 ----------------
+png(filename = png_output_path1, width = 1800, height = 2200, res = 200)
+plot_per_page(1:6)
+dev.off()
+
+# ---------------- PNG page 2 ----------------
+png(filename = png_output_path2, width = 1800, height = 2200, res = 200)
+plot_per_page(7:12)
+dev.off()
+
+```
+```{r}
+# -------------------------------
+# COPY REQUIRED L2SWBM OUTPUTS TO COPULA FOLDER
+# -------------------------------
+
+if (interactive()) {
+  
+  # Required files for the Copula workflow
+  files_to_copy <- c(
+    file.path(rds.dir, "L2SWBM_Medians_Table.csv"),
+    file.path(rds.dir, "jSample_Joker.rds"),
+    file.path(
+      main_directory,
+      workflow_config$data_folder,
+      workflow_config$input_file
+    )
+  )
+  
+  # Optional support files
+  optional_files_to_copy <- c(
+    file.path(rds.dir, "jSum.rds"),
+    file.path(rds.dir, "jSum.csv"),
+    file.path(main_directory, "Config", "workflow_config.json")
+  )
+  
+  all_files_to_copy <- c(files_to_copy, optional_files_to_copy)
+  
+  cat("\n")
+  cat("------------------------------------------------------------\n")
+  cat("L2SWBM workflow complete.\n")
+  cat("------------------------------------------------------------\n")
+  cat("\n")
+  cat("The following L2SWBM files are used by the Copula workflow:\n\n")
+  
+  cat("Required files:\n")
+  for (f in files_to_copy) {
+    cat("  - ", basename(f), "\n", sep = "")
+  }
+  
+  cat("\nOptional support files:\n")
+  for (f in optional_files_to_copy) {
+    cat("  - ", basename(f), "\n", sep = "")
+  }
+  
+  cat("\n")
+  cat("These files will be copied to the following folder:\n")
+  cat("  ", file.path(copula_directory, "data"), "\n", sep = "")
+  cat("\n")
+  
+  response <- readline(
+    prompt = paste0(
+      "Would you like to copy these files now?\n",
+      "Type yes/y to copy, no/n to skip, or change/c to change the Copula directory: "
+    )
+  )
+  
+  response <- tolower(trimws(response))
+  
+  while (response %in% c("change", "c")) {
+    
+    cat("\nCurrent Copula directory:\n")
+    cat("  ", copula_directory, "\n", sep = "")
+    cat("\n")
+    
+    new_directory <- readline(
+      prompt = "Enter the full path to the Copula project folder: "
+    )
+    
+    new_directory <- trimws(new_directory)
+    
+    if (nzchar(new_directory)) {
+      copula_directory <- new_directory
+    }
+    
+    cat("\nFiles will now be copied to:\n")
+    cat("  ", file.path(copula_directory, "data"), "\n", sep = "")
+    cat("\n")
+    
+    response <- readline(
+      prompt = paste0(
+        "Proceed with this directory?\n",
+        "Type yes/y to copy, no/n to skip, or change/c to change again: "
+      )
+    )
+    
+    response <- tolower(trimws(response))
+  }
+  
+  if (response %in% c("yes", "y")) {
+    
+    copula_data_dir <- file.path(copula_directory, "data")
+    dir.create(copula_data_dir, recursive = TRUE, showWarnings = FALSE)
+    
+    missing_files <- all_files_to_copy[!file.exists(all_files_to_copy)]
+    existing_files <- all_files_to_copy[file.exists(all_files_to_copy)]
+    
+    if (length(missing_files) > 0) {
+      warning(
+        "The following files were not found and were not copied:\n",
+        paste(missing_files, collapse = "\n")
+      )
+    }
+    
+    copied <- file.copy(
+      from = existing_files,
+      to = copula_data_dir,
+      overwrite = TRUE
+    )
+    
+    cat("\n")
+    cat("Copy complete.\n")
+    cat("Destination folder:\n")
+    cat("  ", copula_data_dir, "\n\n", sep = "")
+    
+    print(data.frame(
+      file = basename(existing_files),
+      copied = copied
+    ))
+    
+  } else if (response %in% c("no", "n")) {
+    
+    cat("\nSkipping copy to Copula folder.\n")
+    
+  } else {
+    
+    cat("\nResponse not recognized. Skipping copy to Copula folder.\n")
+  }
+}
+```
+

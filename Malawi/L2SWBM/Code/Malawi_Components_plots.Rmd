@@ -1,0 +1,541 @@
+---
+title: "Components Plots no L2SWBM Band"
+author: "Rachel Rubanguka Hoops"
+date: "2026-03-31"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+```{r }
+# =========================
+# Configuration
+# =========================
+config <- list(
+  data_file = file.path(
+    "/Path/to/file/L2SWBM_Malawi_data_FINAL.csv"
+  ),
+  plotdir = "Path/to/Malawi_Results_Outputs/Malawi_Plots",
+  export_plots_and_tables = TRUE,
+
+  # Options: "screen", "png", "pdf", "both"
+  export_type = "screen",
+
+  fig_width = 10,
+  fig_height = 8,
+  png_res = 300
+)
+```
+
+
+```{r }
+# =========================
+# Load Data
+# =========================
+MalawiData <- read.csv(config$data_file, skip = 8, stringsAsFactors = FALSE)
+MalawiData <- MalawiData[, 1:50]
+MalawiData$Date <- as.Date(MalawiData$Date, format = "%Y-%m-%d")
+MalawiData[MalawiData == ""] <- NA
+
+View(MalawiData)
+```
+
+
+
+```{r }
+# =========================
+# Define analysis period
+# =========================
+startAnalysisYear <- 1953
+startAnalysisMonth <- 1
+endAnalysisYear <- 2024
+endAnalysisMonth <- 12
+
+dateAll <- as.Date(MalawiData$Date)
+
+idStart <- which(
+  as.numeric(format(dateAll, "%Y")) == startAnalysisYear &
+    as.numeric(format(dateAll, "%m")) == startAnalysisMonth
+)[1]
+
+idEnd <- which(
+  as.numeric(format(dateAll, "%Y")) == endAnalysisYear &
+    as.numeric(format(dateAll, "%m")) == endAnalysisMonth
+)[1]
+
+if (is.na(idStart) || is.na(idEnd)) {
+  stop("Start or End date indices are not found. Check the dates for availability.")
+}
+
+AnalysisRange <- idStart:idEnd
+startMo <- 1
+endMo <- length(AnalysisRange)
+
+years_seq <- seq(startAnalysisYear, endAnalysisYear, by = 1)
+months_seq <- (years_seq - startAnalysisYear) * 12 + 6
+```
+
+
+```{r }
+# =========================
+# Series for Precipitation
+# =========================
+yMalawiPrecip1 <- as.numeric(MalawiData$yp1.report[AnalysisRange]) 
+yMalawiPrecip2 <- as.numeric(MalawiData$yp2.Swat_tamu[AnalysisRange]) 
+yMalawiPrecip5 <- as.numeric(MalawiData$yp5.NOAA[AnalysisRange]) 
+yMalawiPrecip6 <- as.numeric(MalawiData$yp6.Terra[AnalysisRange]) 
+yMalawiPrecip7 <- as.numeric(MalawiData$yp7.MERRA_2[AnalysisRange]) 
+yMalawiPrecip3 <- as.numeric(MalawiData$yp3.chips[AnalysisRange]) 
+yMalawiPrecip8 <- as.numeric(MalawiData$yp8.ERAS[AnalysisRange]) 
+yMalawiPrecip10 <- as.numeric(MalawiData$yp10.TRMM[AnalysisRange]) 
+yMalawiPrecip11 <- as.numeric(MalawiData$yp11.CPC_UPP[AnalysisRange]) 
+yMalawiPrecip12 <- as.numeric(MalawiData$yp12.CPC_CMORPH[AnalysisRange]) 
+yMalawiPrecip13 <- as.numeric(MalawiData$yp13.CFS[AnalysisRange]) 
+
+# =========================
+# Series for Evaporation
+# =========================
+yMalawiEvap1 <- as.numeric(MalawiData$ye1.report[AnalysisRange]) 
+yMalawiEvap2 <- as.numeric(MalawiData$ye2.FLDAS[AnalysisRange]) 
+yMalawiEvap5 <- as.numeric(MalawiData$ye5.ERAS_rt[AnalysisRange]) 
+yMalawiEvap3 <- as.numeric(MalawiData$ye3.Terra[AnalysisRange]) 
+yMalawiEvap6 <- as.numeric(MalawiData$ye6.MERRA2_rt[AnalysisRange]) 
+yMalawiEvap4 <- as.numeric(MalawiData$ye4.NOAA_rt[AnalysisRange]) 
+
+# =========================
+# Series for Runoff
+# =========================
+yMalawiRunoff1 <- as.numeric(MalawiData$report_nat[AnalysisRange]) 
+yMalawiRunoff2 <- as.numeric(MalawiData$GLDAS_nat[AnalysisRange]) 
+yMalawiRunoff3 <- as.numeric(MalawiData$Terra_nat[AnalysisRange])
+yMalawiRunoff4 <- as.numeric(MalawiData$FLDAS_nat[AnalysisRange]) 
+
+# =========================
+# Series for Outflow
+# =========================
+yMalawiOutflow2 <- as.numeric(MalawiData$outflow_Mex1[AnalysisRange]) 
+yMalawiOutflow3 <- as.numeric(MalawiData$outflow_Mex2[AnalysisRange]) 
+yMalawiOutflow7 <- as.numeric(MalawiData$outflow_Shire_Mangochi[AnalysisRange])
+
+# =========================
+# Series for Water Level
+# =========================
+yMalawiWLStorage1 <- as.numeric(MalawiData$L_level_r[AnalysisRange])
+yMalawiWLStorage2 <- as.numeric(MalawiData$L_level_Mex1[AnalysisRange])
+yMalawiWLStorage3 <- as.numeric(MalawiData$L_level_Mex2[AnalysisRange])
+yMalawiWLStorage4 <- as.numeric(MalawiData$L_level_Lucy[AnalysisRange])
+yMalawiWLStorage5 <- as.numeric(MalawiData$DWR_water_level[AnalysisRange])
+yMalawiWLStorage6 <- as.numeric(MalawiData$WL_EGM2008_Loess[AnalysisRange])
+
+# =========================
+# Series for Water Level Change
+# =========================
+yMalawiWLChange1 <- as.numeric(MalawiData$L_level_r_change[AnalysisRange]) 
+yMalawiWLChange2 <- as.numeric(MalawiData$L_level_Mex1_change[AnalysisRange])
+yMalawiWLChange3 <- as.numeric(MalawiData$L_level_Mex2_Change[AnalysisRange]) 
+yMalawiWLChange4 <- as.numeric(MalawiData$L_level_Lucy_change[AnalysisRange]) 
+yMalawiWLChange5 <- as.numeric(MalawiData$DWR_water_level_change[AnalysisRange]) 
+yMalawiWLChange6 <- as.numeric(MalawiData$WL_EGM2008_Loess_change[AnalysisRange]) 
+```
+
+
+```{r }
+
+# =========================
+# Helper functions
+# =========================
+open_device <- function(file_stub,
+                        width = config$fig_width,
+                        height = config$fig_height,
+                        res = config$png_res,
+                        type = config$export_type) {
+
+  if (!dir.exists(config$plotdir)) dir.create(config$plotdir, recursive = TRUE)
+
+  if (type == "pdf") {
+    pdf(file.path(config$plotdir, paste0(file_stub, ".pdf")),
+        width = width, height = height)
+  }
+
+  if (type == "png") {
+    png(file.path(config$plotdir, paste0(file_stub, ".png")),
+        width = width, height = height, units = "in", res = res)
+  }
+}
+
+close_device <- function(type = config$export_type) {
+  if (type %in% c("pdf", "png")) dev.off()
+}
+
+run_with_device <- function(file_stub, plot_fun,
+                            width = config$fig_width,
+                            height = config$fig_height,
+                            res = config$png_res,
+                            type = config$export_type) {
+
+  if (type == "screen") {
+    plot_fun()
+  } else if (type %in% c("pdf", "png")) {
+    open_device(file_stub, width = width, height = height, res = res, type = type)
+    plot_fun()
+    close_device(type)
+  } else if (type == "both") {
+    open_device(file_stub, width = width, height = height, res = res, type = "pdf")
+    plot_fun()
+    close_device("pdf")
+
+    open_device(file_stub, width = width, height = height, res = res, type = "png")
+    plot_fun()
+    close_device("png")
+  }
+}
+
+set_layout_6 <- function() {
+  par(mfrow = c(6, 1))
+  par(mar = c(0, 2, 0, 2))
+  par(oma = c(4, 4, 1, 4))
+}
+
+draw_year_axis <- function() {
+  axis(1, at = months_seq, labels = years_seq, cex.axis = 0.9, tck = -0.02)
+}
+
+draw_year_axis_change <- function() {
+  axis(1, at = seq(startMo, endMo, 12), labels = FALSE)
+  axis(1, at = seq(startMo, endMo, 12) + 6,
+       labels = startAnalysisYear:endAnalysisYear, tick = FALSE)
+}
+
+draw_lines_from_specs <- function(specs) {
+  for (i in seq_along(specs)) {
+    lines(startMo:endMo,
+          specs[[i]]$y[startMo:endMo],
+          col = specs[[i]]$col,
+          lwd = specs[[i]]$lwd)
+  }
+}
+```
+
+
+```{r }
+
+# =========================
+# Panel functions
+# =========================
+plot_precip_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(0, 900))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiPrecip3,  col = "pink",   lwd = 1),
+    list(y = yMalawiPrecip5,  col = "orange", lwd = 1),
+    list(y = yMalawiPrecip6,  col = "red",    lwd = 1),
+    list(y = yMalawiPrecip7,  col = "cyan",   lwd = 1),
+    list(y = yMalawiPrecip8,  col = "purple", lwd = 1),
+    list(y = yMalawiPrecip12, col = "navy",   lwd = 1),
+    list(y = yMalawiPrecip13, col = "yellow", lwd = 1)
+  ))
+
+  axis(2, labels = TRUE, cex.axis = 0.9)
+  mtext("Precipitation(mm)", side = 4, line = 2.5, cex = 0.8)
+
+  if (year_axis) draw_year_axis()
+
+  legend("topleft",
+         legend = c("CHIRPS Pentad", "NOAA", "TerraClimate", "MERRA2", "ERA5", "CPC CMORPH", "CFS"),
+         ncol = 7,
+         col = c("pink","orange","red","cyan","purple","navy","yellow"),
+         lty = 1, cex = 0.7)
+  box()
+}
+
+plot_evap_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(0, 300))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiEvap3, col = "red",    lwd = 1),
+    list(y = yMalawiEvap4, col = "orange", lwd = 1),
+    list(y = yMalawiEvap5, col = "cyan",   lwd = 1),
+    list(y = yMalawiEvap6, col = "brown",  lwd = 1)
+  ))
+
+  axis(4, labels = TRUE, cex.axis = 0.9)
+  mtext("Evaporation (mm)", side = 2, line = 2.5, cex = 0.8)
+
+  if (year_axis) draw_year_axis()
+
+  legend("topleft",
+         legend = c("terraClimate", "NOAA_ETa", "ERA5_ETa", "MERRA2_ETa"),
+         ncol = 4,
+         col = c("red", "orange", "purple", "cyan"),
+         lty = 1, cex = 0.7)
+  box()
+}
+
+plot_runoff_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(0, 500))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiRunoff1, col = "black", lwd = 1),
+    list(y = yMalawiRunoff3, col = "red",   lwd = 1),
+    list(y = yMalawiRunoff4, col = "green", lwd = 1)
+  ))
+
+  axis(2, cex.axis = 0.9)
+  mtext("Runoff (mm)", side = 4, line = 2.5, cex = 0.8)
+
+  if (year_axis) draw_year_axis()
+
+  legend("topleft",
+         legend = c("Harvey", "TerraClimate", "FLDAS"),
+         ncol = 3,
+         col = c("black", "red", "green"),
+         lty = 1, cex = 0.7)
+  box()
+}
+
+plot_outflow_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(0, 140))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiOutflow2, col = "orange", lwd = 1),
+    list(y = yMalawiOutflow3, col = "purple", lwd = 1),
+    list(y = yMalawiOutflow7, col = "green",  lwd = 1)
+  ))
+
+  axis(4, cex.axis = 0.9)
+  mtext("Outflow (mm)", side = 2, line = 2.5, cex = 0.8)
+
+  if (year_axis) draw_year_axis()
+
+  legend("topleft",
+         legend = c("Mex1", "Mex2", "Mangochi_DWR"),
+         col = c("orange", "purple", "green"),
+         ncol = 3, lty = 1, cex = 0.7)
+  box()
+}
+
+plot_waterlevel_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(470000, 480000))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiWLStorage1, col = "black",  lwd = 1),
+    list(y = yMalawiWLStorage2, col = "orange", lwd = 1),
+    list(y = yMalawiWLStorage3, col = "purple", lwd = 1),
+    list(y = yMalawiWLStorage5, col = "pink",   lwd = 1)
+  ))
+
+  axis(2, labels = TRUE, cex.axis = 0.9)
+  mtext("Water Level (mm)", side = 4, line = 1.5, cex = 0.8)
+
+  if (year_axis) draw_year_axis()
+
+  legend("topleft",
+         legend = c("Harvey","Mex1", "Mex2","DWR_average"),
+         col = c("black", "orange", "purple", "pink"),
+         ncol = 4, lty = 1, cex = 0.7)
+  box()
+}
+
+plot_waterchange_panel <- function(year_axis = FALSE) {
+  plot(c(0), c(0), type = "n", axes = FALSE, xlim = c(startMo, endMo), ylim = c(-1000, 1000))
+
+  draw_lines_from_specs(list(
+    list(y = yMalawiWLChange1, col = "black",  lwd = 1),
+    list(y = yMalawiWLChange2, col = "orange", lwd = 1),
+    list(y = yMalawiWLChange3, col = "purple", lwd = 1),
+    list(y = yMalawiWLChange5, col = "pink",   lwd = 1)
+  ))
+
+  axis(4, cex.axis = 0.9)
+
+  if (year_axis) {
+    draw_year_axis_change()
+  }
+
+  mtext("Water Level Change (mm/mo)", side = 2, line = 2.5, cex = 0.8)
+
+  legend("topleft",
+         legend = c("Harvey", "Mex1", "Mex2", "DWR"),
+         col = c("black", "orange", "purple", "pink"),
+         ncol = 4, lty = 1, cex = 0.7)
+  box()
+}
+```
+
+
+
+```{r }
+
+# =========================
+# Full multi-panel plot
+# =========================
+plot_all_components <- function() {
+  set_layout_6()
+  plot_precip_panel(year_axis = FALSE)
+  plot_evap_panel(year_axis = FALSE)
+  plot_runoff_panel(year_axis = FALSE)
+  plot_outflow_panel(year_axis = FALSE)
+  plot_waterlevel_panel(year_axis = FALSE)
+  plot_waterchange_panel(year_axis = TRUE)
+}
+```
+
+
+```{r }
+
+# =========================
+# Single-component plot wrappers
+# =========================
+plot_precip_only <- function() {
+  set_layout_6()
+  plot_precip_panel(year_axis = TRUE)
+}
+
+plot_evap_only <- function() {
+  set_layout_6()
+  plot_evap_panel(year_axis = TRUE)
+}
+
+plot_runoff_only <- function() {
+  set_layout_6()
+  plot_runoff_panel(year_axis = TRUE)
+}
+
+plot_outflow_only <- function() {
+  set_layout_6()
+  plot_outflow_panel(year_axis = TRUE)
+}
+
+plot_waterlevel_only <- function() {
+  set_layout_6()
+  plot_waterlevel_panel(year_axis = TRUE)
+}
+
+plot_waterchange_only <- function() {
+  set_layout_6()
+  plot_waterchange_panel(year_axis = TRUE)
+}
+```
+
+
+
+```{r }
+
+# =========================
+# AGU Water Level Plot
+# =========================
+plot_agu_waterlevel <- function() {
+  par(mfrow = c(6, 1))
+  par(mar = c(0, 2, 0, 2))
+  par(oma = c(4, 4, 1, 4))
+
+  plot(c(0), c(0), type = "n", axes = FALSE,
+       xlim = c(startMo, endMo), ylim = c(470000, 480000))
+
+  lines(startMo:endMo, yMalawiWLStorage5[startMo:endMo], col = "black", lwd = 2)
+
+  axis(2, labels = TRUE, cex.axis = 1.0, font = 2)
+  mtext("Water Level (mm/mo)", side = 4, line = 1.0, cex = 0.8, font = 0.9)
+
+  years_seq_agu <- seq(startAnalysisYear, endAnalysisYear, by = 2)
+  months_seq_agu <- (years_seq_agu - startAnalysisYear) * 12 + 6
+
+  axis(1, at = months_seq_agu, labels = years_seq_agu,
+       cex.axis = 1.0, font = 2, lwd = 2, tck = -0.02)
+
+  box(lwd = 2)
+}
+```
+
+
+```{r }
+
+if (config$export_plots_and_tables) {
+  run_with_device("Malawi_Components_Plots", plot_all_components)
+} else {
+  plot_all_components()
+}
+```
+
+
+
+```{r }
+
+if (config$export_plots_and_tables) {
+  run_with_device("Precip_Plots", plot_precip_only)
+} else {
+  plot_precip_only()
+}
+```
+
+
+```{r }
+
+if (config$export_plots_and_tables) {
+  run_with_device("Evap_Plots", plot_evap_only)
+} else {
+  plot_evap_only()
+}
+```
+
+
+```{r }
+
+if (config$export_plots_and_tables) {
+  run_with_device("Runoff_Plots", plot_runoff_only)
+} else {
+  plot_runoff_only()
+}
+```
+
+
+```{r }
+
+if (config$export_plots_and_tables) {
+  run_with_device("Outflow_Plots", plot_outflow_only)
+} else {
+  plot_outflow_only()
+}
+```
+
+
+
+```{r }
+if (config$export_plots_and_tables) {
+  run_with_device("Waterlevel_Plots", plot_waterlevel_only)
+} else {
+  plot_waterlevel_only()
+}
+```
+
+
+```{r }
+if (config$export_plots_and_tables) {
+  run_with_device("Waterchange_Plots", plot_waterchange_only)
+} else {
+  plot_waterchange_only()
+}
+```
+
+
+```{r }
+if (config$export_plots_and_tables) {
+  run_with_device("AGU_Waterlevel_Plots", plot_agu_waterlevel)
+} else {
+  plot_agu_waterlevel()
+}
+```
+
+
+
+
+
+
+
+
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.

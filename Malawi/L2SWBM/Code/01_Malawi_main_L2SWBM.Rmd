@@ -1,0 +1,1236 @@
+---
+title: "01_Malawi_main_L2SWBM"
+author: "Rachel Rubanguka Hoops; Updated by Hunter Wilkes"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# 1. Initial Setup (Load Config & Data)
+
+This script runs the Lake Malawi Large Lake Statistical Water Balance Model (L2SWBM). It loads the selected input dataset, prepares the JAGS inputs, runs the Bayesian model, summarizes the MCMC output, and saves the model results for downstream plotting and Copula analysis.
+
+The user should normally only change two settings in this file:
+
+1.  `main_directory`: the local path to the L2SWBM project folder.
+2.  `data_mode`: either `"synthetic"` or `"real"`.
+
+```{r libraries}
+library(rjags)  # JAGS interface for Bayesian modeling
+library(readxl) # Read Excel files
+library(rjson)  # Write workflow_config.json for downstream scripts
+```
+
+```{r user-controls}
+# =========================
+# USER CONTROLS
+# =========================
+
+### User only needs to update this path to their local L2SWBM project folder.
+main_directory <- "/path/to/Malawi/L2SWBM"
+
+
+#main_directory <- "/Users/rrubangu/Library/CloudStorage/Dropbox-UniversityofMichigan/Rachel Hoops/Malawi_Final_Candidate_A/Malawi/L2SWBM"
+
+
+#### Select which input dataset to use.
+# Use "synthetic" for the public artificial-data workflow.
+# Use "real" only if you have access to the restricted real Lake Malawi data.
+data_mode <- "synthetic"
+#data_mode <- "real"
+
+if (!data_mode %in% c("synthetic", "real")) {
+  stop('data_mode must be either "synthetic" or "real".')
+}
+
+# Derived project folders
+code.dir   <- file.path(main_directory, "Code")
+data.dir   <- file.path(main_directory, "Data")
+config.dir <- file.path(main_directory, "Config")
+output.dir <- file.path(main_directory, "Malawi_Results_Outputs")
+rds.dir    <- file.path(output.dir, "Malawi_rds_csv_objects")
+plots.dir  <- file.path(output.dir, "Malawi_Plots")
+
+dir.create(config.dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(rds.dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(plots.dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+# Set Configuration
+
+```{r}
+
+# Identifier for saved files (for naming output files)
+save_id = "test"
+export_plots_and_tables = TRUE # Boolean flag for whether to export plots and tables
+
+```
+
+# Read the Data
+
+```{r , warning=FALSE}
+# -------------------------------
+# SELECT INPUT FILE BASED ON DATA MODE
+# -------------------------------
+
+if (data_mode == "synthetic") {
+  L2S_data_spreadsheet_file_path <- file.path(
+    data.dir,
+    "L2SWBM_Malawi_data_synthetic.xlsx"
+  )
+  
+  is_synthetic <- TRUE
+  label_prefix <- "Synthetic"
+  plot_note <- paste(
+    "Synthetic demonstration data: inputs are block-shuffled and perturbed;",
+    "values should not be interpreted as observed hydrologic records or official forecasts."
+  )
+  
+} else {
+  # Real-data users should use the original Excel file.
+  # If only the CSV is available, the code below will fall back to the CSV.
+  real_excel <- file.path(data.dir, "L2SWBM_Malawi_data_FINAL.xlsx")
+  real_csv   <- file.path(data.dir, "L2SWBM_Malawi_data_FINAL.csv")
+  
+  if (file.exists(real_excel)) {
+    L2S_data_spreadsheet_file_path <- real_excel
+  } else if (file.exists(real_csv)) {
+    L2S_data_spreadsheet_file_path <- real_csv
+  } else {
+    stop("Could not find real input file. Expected either: ",
+         real_excel, " or ", real_csv)
+  }
+  
+  is_synthetic <- FALSE
+  label_prefix <- "Observed"
+  plot_note <- ""
+}
+
+if (!file.exists(L2S_data_spreadsheet_file_path)) {
+  stop("Input file does not exist: ", L2S_data_spreadsheet_file_path)
+}
+
+cat("Data mode:", data_mode, "\n")
+cat("Input file:", L2S_data_spreadsheet_file_path, "\n")
+
+# -------------------------------
+# READ INPUT DATA
+# -------------------------------
+
+if (grepl("\\.xlsx$", L2S_data_spreadsheet_file_path, ignore.case = TRUE)) {
+  MalawiData <- read_excel(
+    L2S_data_spreadsheet_file_path,
+    skip = 8,
+    col_types = "text"
+  )
+} else {
+  MalawiData <- read.csv(
+    L2S_data_spreadsheet_file_path,
+    skip = 8,
+    stringsAsFactors = FALSE
+  )
+}
+
+# Keep first 50 columns only, matching the original workflow
+MalawiData <- as.data.frame(MalawiData[, 1:50])
+
+# Replace blank cells with NA before numeric/date conversion
+MalawiData[MalawiData == ""] <- NA
+
+# Convert all columns except Date to numeric
+MalawiData[, -1] <- lapply(MalawiData[, -1], function(x) as.numeric(as.character(x)))
+
+# Convert Date column
+MalawiData$Date <- as.Date(
+  MalawiData$Date,
+  tryFormats = c("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y")
+)
+
+# Helper for handling duplicate Excel column names such as DWR_water_level...38
+find_col <- function(df, base_name) {
+  hit <- grep(paste0("^", base_name, "(\\.\\.\\.[0-9]+)?$"), names(df), value = TRUE)
+  if (length(hit) == 0) stop("Column not found: ", base_name)
+  hit[1]
+}
+
+# Standardize key columns used later in the workflow
+dwr_col <- find_col(MalawiData, "DWR_water_level")
+outflow_col <- find_col(MalawiData, "outflow_DWR_Calc")
+
+MalawiData$DWR_water_level <- as.numeric(MalawiData[[dwr_col]])
+MalawiData$outflow_DWR_Calc <- as.numeric(MalawiData[[outflow_col]])
+
+# Remove rows with missing dates
+MalawiData <- MalawiData[!is.na(MalawiData$Date), ]
+```
+
+```{r}
+# # Inspect the structure and summary of the data
+#str(MalawiData)
+# summary(MalawiData)
+#
+# # Check for missing values in the dataset
+# colSums(is.na(MalawiData))
+
+#Remove rows with missing values
+#MalawiData_clean <- na.omit(MalawiData)
+```
+
+```{r}
+# -------------------------------
+# WRITE WORKFLOW CONFIG FOR DOWNSTREAM SCRIPTS
+# -------------------------------
+
+workflow_config <- list(
+  project_name = "Lake Malawi L2SWBM",
+  data_mode = data_mode,
+  is_synthetic = is_synthetic,
+  label_prefix = label_prefix,
+  plot_note = plot_note,
+  input_file = basename(L2S_data_spreadsheet_file_path),
+  data_folder = "Data",
+  code_folder = "Code",
+  output_folder = "Malawi_Results_Outputs",
+  rds_csv_folder = "Malawi_rds_csv_objects",
+  plots_folder = "Malawi_Plots",
+  model_file = "Malawi_Model.bug.R",
+  save_id = save_id
+)
+
+writeLines(
+  rjson::toJSON(workflow_config),
+  file.path(config.dir, "workflow_config.json")
+)
+
+cat("Workflow config written to:",
+    file.path(config.dir, "workflow_config.json"), "\n")
+```
+
+################Prior&Posterion#######################################################################
+
+```{r debuging}
+# Check what years and months exist in the dataset
+# Useful to confirm correct time coverage before modeling
+unique(format(MalawiData[, 1], "%Y"))  # Unique years
+unique(format(MalawiData[, 1], "%m"))  # Unique months
+```
+
+# note: prior of 1958 -1968 did not work
+
+```{r}
+## Prior ##
+# Identify the starting index (January 1958) for prior data.
+PriorRange0 = which(as.numeric(format(as.Date(MalawiData[, 1]), "%Y")) == 1958
+                  & as.numeric(format(as.Date(MalawiData[, 1]), "%m")) == 1)
+
+# Identify the ending index (December 1988) for prior data.
+PriorRangeN = which(as.numeric(format(as.Date(MalawiData[, 1]), "%Y")) == 1988# was 1958
+                  & as.numeric(format(as.Date(MalawiData[, 1]), "%m")) == 12)
+
+# Subset the MalawiData dataframe to only include rows for the prior range.
+PriorMalawiData = MalawiData[PriorRange0:PriorRangeN, ]
+#PriorMonoData[PriorMonoData==0]=NA # address logRunoff calculation issue
+
+
+#PriorRange=which(MalawiData[,1]==1970 & MalawiData[,2]==12)
+#PriorMalawiData=MalawiData[1:PriorRange,]
+```
+
+```{r debugging}
+# Check for unique years in the Date column
+unique(format(MalawiData[, 1], "%Y"))
+
+# Check if specific years exist
+1989 %in% as.numeric(format(MalawiData[, 1], "%Y")) # I was 1971, was 1969
+2008 %in% as.numeric(format(MalawiData[, 1], "%Y")) # changed from2017, 2008
+
+# Check the range of dates in the dataset
+range(MalawiData[, 1], na.rm = TRUE)
+```
+
+# Set Up Posterior
+
+```{r}
+## Posterior ##
+# Set the time frame for posterior analysis: 1971-2017.
+startAnalysisYear = 1989  #1969, #1989 #1971,1985,
+startAnalysisMonth = 1
+endAnalysisYear = 2017 # I changed it from 2017,1980,2015,2017
+endAnalysisMonth = 12
+
+# Extract the date column and find the indices for the start and end of the posterior range.
+dateAll = as.Date(MalawiData[, 1])
+idStart = which(as.numeric(format(dateAll, "%Y")) == startAnalysisYear &
+                  as.numeric(format(dateAll, "%m")) == startAnalysisMonth)
+idEnd = which(as.numeric(format(dateAll, "%Y")) == endAnalysisYear &
+                as.numeric(format(dateAll, "%m")) == endAnalysisMonth)
+
+#Define the range of rows corresponding to the posterior analysis period.
+PosteriorRange = idStart:idEnd
+```
+
+```{r}
+#######################################
+### Calculate Overall Statistics ###
+#######################################
+
+# Precipitation Statistics
+Precipitation_Cols <- c(2:14)
+PrecipMean <- colMeans(MalawiData[PosteriorRange, Precipitation_Cols], na.rm = TRUE)
+PrecipVar <- apply(MalawiData[PosteriorRange, Precipitation_Cols], 2, var, na.rm = TRUE)
+
+# Evaporation Statistics
+Evaporation_Cols <- c(15:23)
+EvapMean <- colMeans(MalawiData[PosteriorRange, Evaporation_Cols], na.rm = TRUE)
+EvapVar <- apply(MalawiData[PosteriorRange, Evaporation_Cols], 2, var, na.rm = TRUE)
+
+#outflow Statistics
+# I am ignoring column 40 for now, bcs the unit looks off
+Outflow_Cols <- c(40,41,42,43,44,45,46,47,48)   
+OutMean <- colMeans(MalawiData[PosteriorRange, Outflow_Cols], na.rm = TRUE)
+OutVar <- apply(MalawiData[PosteriorRange, Outflow_Cols], 2, var, na.rm = TRUE)
+
+# Lake Level Changes
+#LakeLevelChange <- diff(as.numeric(MalawiData[PosteriorRange, "Lake_level_r"]))
+
+```
+
+# \# Lake Level Changes
+
+```{r}
+# Define the column names for Lake Level Changes
+#LakeLevelChange_Cols <- c("L_level_r_change", "L_level_Mex1_change", "L_level_Mex2_Change")
+
+# Compute the mean and variance for each lake level change dataset
+#LakeLevelChangeMean <- colMeans(MalawiData[PosteriorRange, LakeLevelChange_Cols], na.rm = TRUE)
+#LakeLevelChangeVar <- apply(MalawiData[PosteriorRange, LakeLevelChange_Cols], 2, var, na.rm = TRUE)
+
+```
+
+######################################### 
+
+###2. Parameter for Prior Distribution### \#########################################
+
+```{r}
+## Set Prior Vectors ##
+# Initialize empty vectors to store prior parameter estimates for precipitation, evaporation,
+# runoff, and their precisions. These will later be filled based on monthly data.
+PrecipShape           = NULL
+PrecipRate            = NULL
+
+EvapMean              = NULL
+EvapPrecision         = NULL
+
+NatLogRunoffMean      = NULL
+NatLogRunoffPrecision = NULL
+
+OutMean               = NULL # from arie file
+OutPrecision          = NULL# from Arie file
+```
+
+## Assign Variable Columns
+
+```{r}
+# Identify the column numbers for different variables of interest based on their names in the MalawiData dataframe.
+Precipitation.Column.Number = which(colnames(MalawiData) == "yp1.report") #report Precipitation
+Evap.Column.Number          = which(colnames(MalawiData) == "ye3.Terra")       # report Evaporation did not work, now terraclimate works
+NatRunoff.Column.Number     = which(colnames(MalawiData) == "Terra_nat")             # report natural runoff(report_nat), Terra_nat,FLDAS_nat
+#Outflow.Column.Number       = which(colnames(MalawiData) == "outflow_r")             # report outflow
+Outflow.Column.Number       = which(colnames(MalawiData) == "outflow_Shire_Mangochi")             # I ignored Outflow_r since it is giving us missleadinding result based on Drew comments
+
+# Synthetic-data note:
+# The original workflow uses yp1.report to calculate precipitation priors.
+# The synthetic public dataset may not contain usable yp1.report values during
+# the prior period. If so, use yp3.chips as the fallback prior source because
+# it is also an active precipitation input in the JAGS model.
+if (data_mode == "synthetic") {
+  prior_precip_values <- PriorMalawiData[[Precipitation.Column.Number]]
+  
+  if (sum(is.finite(as.numeric(prior_precip_values)) & as.numeric(prior_precip_values) > 0, na.rm = TRUE) == 0) {
+    message("Synthetic mode: yp1.report has no usable prior-period values. Using yp3.chips for precipitation priors.")
+    Precipitation.Column.Number <- which(colnames(MalawiData) == "yp3.chips")
+  }
+}
+```
+
+## Set up Prior
+
+```{r}
+# Loop over each month (1 to 12) to calculate prior distributions for precipitation, evaporation, and runoff.
+for (i in 1:12) {
+  #report Precipitation
+  # Calculate the mean precipitation for month i from the prior data.
+  x.bar_s        = mean(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                           i, Precipitation.Column.Number], na.rm = TRUE)
+  
+  # Find the months where precipitation data is not zero.
+  monthsnotzero  = which(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                           i, Precipitation.Column.Number] > 0) # Finding the rows of data that isn't zero (From 1-numyearsofpriorange)
+  
+  # Calculate the theta parameter for precipitation.
+  theta_s        = log(x.bar_s) - mean(log(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                           i, Precipitation.Column.Number])[monthsnotzero], na.rm = TRUE)
+   
+  # Calculate the shape and rate parameters for precipitation distribution.
+  PrecipShape[i] = 1 / (4 * theta_s) * (1 + sqrt(1 + 4 * theta_s / 3))
+  PrecipRate[i]  = PrecipShape[i] / x.bar_s
+  #theta_s=log(x.bar_s)-mean(log(PriorMonoData[as.numeric(format(as.Date(PriorMonoData$date),"%m"))==1,Precipitation.Column.Number]),na.rm = TRUE) 
+  #Previous code doesn't   account for 0s
+  
+  
+  # ye1 report evaporation
+  # Calculate the mean and precision for evaporation (ye1 report).
+  EvapMean[i]      = mean(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                              i, Evap.Column.Number], na.rm = TRUE)
+  EvapPrecision[i] = (1 / var(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                              i, Evap.Column.Number], na.rm = TRUE))
+  
+  
+  # report natural runoff
+  # Calculate the mean and precision for natural log of runoff (NR2, TNC). AND use pmax() to account for 0 values in. my dataset, bcz their long is INF
+  NatLogRunoffMean[i]      = mean(log(pmax(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                      i, NatRunoff.Column.Number],1e-6)), na.rm = TRUE)
+  NatLogRunoffPrecision[i] = (1 / var(log(pmax(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                          i, NatRunoff.Column.Number],1e-6)), na.rm = TRUE))
+  
+  #MalawiNatRunoff[j] <- exp(MalawiLogNatRunoff[j])                           # Calculate natural runoff from its log value 
+  #MalawiLogNatRunoff[j]~dnorm(NatLogRunoffMean[m[j]],NatLogRunoffPrecision[m[j]]
+  
+  # report outflow
+ # OutMean[i]=mean(PriorMalawiData[PriorMalawiData[,2]==i,Outflow.Column.Number])
+ # OutPrecision[i]=0.2*(1/var(PriorMalawiData[PriorMalawiData[,2]==i,Outflow.Column.Number])) 
+  
+  # Calculate the mean and precision for outflow report.
+  OutMean[i]      = mean(log(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                      i, Outflow.Column.Number]), na.rm = TRUE)
+  OutPrecision[i] = 0.2*(1 / var(log(PriorMalawiData[as.numeric(format(as.Date(PriorMalawiData$Date), "%m")) ==
+                                                          i, Outflow.Column.Number]), na.rm = TRUE)) #########decreased precision to 0.2
+  
+}
+PrecipShape[9]<-1 ###MANUALLY CHANGED
+PrecipRate[9]<-1 ###MANUALLY CHANGED
+EvapPrecision[6:10] <- 0.05 ###MANUALLY CHANGED
+
+
+# Check that prior parameters are valid before sending data to JAGS.
+prior_check <- list(
+  PrecipShape = PrecipShape,
+  PrecipRate = PrecipRate,
+  EvapMean = EvapMean,
+  EvapPrecision = EvapPrecision,
+  NatLogRunoffMean = NatLogRunoffMean,
+  NatLogRunoffPrecision = NatLogRunoffPrecision,
+  OutMean = OutMean,
+  OutPrecision = OutPrecision
+)
+
+bad_priors <- names(prior_check)[
+  sapply(prior_check, function(x) any(!is.finite(x)))
+]
+
+if (length(bad_priors) > 0) {
+  stop(
+    "Invalid prior values detected in: ",
+    paste(bad_priors, collapse = ", "),
+    ". Check prior-period data coverage and prior source columns."
+  )
+}
+
+cat("Prior check passed: all prior vectors are finite.\n")
+ 
+```
+
+############################################ 
+
+###3. Observation for likelihood function### \############################################
+
+```{r}
+# Extract the month part of the date column for the posterior range.
+m = as.numeric(format(as.Date(MalawiData$Date), "%m"))[PosteriorRange]
+# Define the rolling period (e.g., 6 months) for cumulative storage calculations.
+RollPeriod = 6
+```
+
+#test##############################################BELOW###############################################
+
+```{r}
+# Extract water storage data for the three columns
+waterStorage_r = as.numeric(MalawiData$L_level_r) # Water level report
+waterStorage_Mex1 = as.numeric(MalawiData$L_level_Mex1) # New dataset 1
+waterStorage_Mex2 = as.numeric(MalawiData$L_level_Mex2) # New dataset 2
+
+# Initialize storage change vectors
+yMalawiDStore = rep(NA, length(waterStorage_r) - 1)
+yMalawiDStore1 = rep(NA, length(waterStorage_Mex1) - 1)
+yMalawiDStore2 = rep(NA, length(waterStorage_Mex2) - 1)
+
+# Compute storage changes for all three datasets
+yMalawiDStore = waterStorage_r[2:length(waterStorage_r)] - waterStorage_r[1:(length(waterStorage_r) - 1)]
+yMalawiDStore1 = waterStorage_Mex1[2:length(waterStorage_Mex1)] - waterStorage_Mex1[1:(length(waterStorage_Mex1) - 1)]
+yMalawiDStore2 = waterStorage_Mex2[2:length(waterStorage_Mex2)] - waterStorage_Mex2[1:(length(waterStorage_Mex2) - 1)]
+
+# Initialize rolling cumulative storage
+yMalawiRStore = rep(NA, length(yMalawiDStore))
+yMalawiRStore1 = rep(NA, length(yMalawiDStore1))
+yMalawiRStore2 = rep(NA, length(yMalawiDStore2))
+
+# Compute rolling cumulative storage over the specified period
+for (rp in RollPeriod:length(yMalawiDStore)) {
+  yMalawiRStore[rp] = waterStorage_r[rp + 1] - waterStorage_r[(rp - RollPeriod + 1)]
+}
+
+for (rp in RollPeriod:length(yMalawiDStore1)) {
+  yMalawiRStore1[rp] = waterStorage_Mex1[rp + 1] - waterStorage_Mex1[(rp - RollPeriod + 1)]
+}
+
+for (rp in RollPeriod:length(yMalawiDStore2)) {
+  yMalawiRStore2[rp] = waterStorage_Mex2[rp + 1] - waterStorage_Mex2[(rp - RollPeriod + 1)]
+}
+
+# Subset the data for the posterior range and replace NaN with NA
+yMalawiDStore = yMalawiDStore[PosteriorRange]
+yMalawiDStore[yMalawiDStore == 'NaN'] = NA
+yMalawiRStore = yMalawiRStore[PosteriorRange]
+yMalawiRStore[yMalawiRStore == 'NaN'] = NA
+
+yMalawiDStore1 = yMalawiDStore1[PosteriorRange]
+yMalawiDStore1[yMalawiDStore1 == 'NaN'] = NA
+yMalawiRStore1 = yMalawiRStore1[PosteriorRange]
+yMalawiRStore1[yMalawiRStore1 == 'NaN'] = NA
+
+yMalawiDStore2 = yMalawiDStore2[PosteriorRange]
+yMalawiDStore2[yMalawiDStore2 == 'NaN'] = NA
+yMalawiRStore2 = yMalawiRStore2[PosteriorRange]
+yMalawiRStore2[yMalawiRStore2 == 'NaN'] = NA
+
+```
+
+######################################################################TEST ABOVE\@\#######################################################
+
+```{r, warning=FALSE}
+# Fill in observation (likelihood function y)
+# Extract water storage data and calculate monthly changes in storage.
+waterStorage = as.numeric(MalawiData$L_level_r) # water level report
+yMalawiDStore = c(waterStorage[2:length(waterStorage)] - waterStorage[1:length(waterStorage) - 1])
+
+# Initialize an empty vector for rolling cumulative storage.
+yMalawiRStore = rep(NA, length(yMalawiDStore)) #RStore=rollperiod cumulative storage
+
+##############################################################################################################################
+
+# # Fill in observation (likelihood function y)
+# # Extract water storage data and calculate monthly changes in storage.
+# waterStorage1 = as.numeric(MalawiData$L_level_Mex1) # water level Mex1
+# waterStorage2 = as.numeric(MalawiData$L_level_Mex2) # water level Mex2
+# waterStorage3 = as.numeric(MalawiData$L_level_Lucy) # water level Lucy_Mtilatila
+# waterStorage4 = as.numeric(MalawiData$Water_level_Varriability) # water level variability Lucy_Mtilatila
+waterStorage5 = as.numeric(MalawiData$DWR_water_level)
+#waterStorage6 = as.numeric(MalawiData$WL_EGM2008_Loess)
+
+# yMalawiDStore1 = c(waterStorage1[2:length(waterStorage1)] - waterStorage1[1:length(waterStorage1) - 1])
+# yMalawiDStore2 = c(waterStorage2[2:length(waterStorage2)] - waterStorage2[1:length(waterStorage2) - 1])
+# yMalawiDStore3 = c(waterStorage3[2:length(waterStorage3)] - waterStorage3[1:length(waterStorage3) - 1])# Lucy
+# yMalawiDStore4 = c(waterStorage4[2:length(waterStorage4)] - waterStorage4[1:length(waterStorage4) - 1])# Lucy variability
+yMalawiDStore5 = c(waterStorage5[2:length(waterStorage5)] - waterStorage5[1:length(waterStorage5) - 1])# DWR water level
+#yMalawiDStore6 = c(waterStorage6[2:length(waterStorage6)] - waterStorage6[1:length(waterStorage6) - 1])#WL_EGM2008_Loess
+
+
+# # Initialize an empty vector for rolling cumulative storage.
+# yMalawiRStore1 = rep(NA, length(yMalawiDStore1)) #RStore=rollperiod cumulative storage
+# yMalawiRStore2 = rep(NA, length(yMalawiDStore2)) #RStore=rollperiod cumulative storage
+# 
+# yMalawiRStore3 = rep(NA, length(yMalawiDStore3))
+# yMalawiRStore4 = rep(NA, length(yMalawiDStore4))
+yMalawiRStore5 = rep(NA, length(yMalawiDStore5)) #DWR Water level
+#yMalawiRStore6 = rep(NA, length(yMalawiDStore6)) # EGM2008
+
+```
+
+```{r}
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore)) {
+#   yMalawiRStore[rp] = waterStorage[rp + 1] - waterStorage[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore = yMalawiDStore[PosteriorRange]
+# yMalawiDStore[yMalawiDStore == 'NaN'] = NA
+# yMalawiRStore = yMalawiRStore[PosteriorRange]
+# yMalawiRStore[yMalawiRStore == 'NaN'] = NA
+
+########################################################################################################################
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore1)) {
+#   yMalawiRStore1[rp] = waterStorage1[rp + 1] - waterStorage1[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore1 = yMalawiDStore1[PosteriorRange]
+# yMalawiDStore1[yMalawiDStore1 == 'NaN'] = NA
+# yMalawiRStore1 = yMalawiRStore1[PosteriorRange]
+# yMalawiRStore1[yMalawiRStore1 == 'NaN'] = NA
+# 
+# 
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore2)) {
+#   yMalawiRStore2[rp] = waterStorage2[rp + 1] - waterStorage2[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore2 = yMalawiDStore2[PosteriorRange]
+# yMalawiDStore2[yMalawiDStore2 == 'NaN'] = NA
+# yMalawiRStore2 = yMalawiRStore2[PosteriorRange]
+# yMalawiRStore2[yMalawiRStore2 == 'NaN'] = NA
+# 
+# 
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore3)) {
+#   yMalawiRStore3[rp] = waterStorage3[rp + 1] - waterStorage3[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore3 = yMalawiDStore3[PosteriorRange]
+# yMalawiDStore3[yMalawiDStore3 == 'NaN'] = NA
+# yMalawiRStore3 = yMalawiRStore3[PosteriorRange]
+# yMalawiRStore3[yMalawiRStore3 == 'NaN'] = NA
+# 
+# 
+# 
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore4)) {
+#   yMalawiRStore4[rp] = waterStorage4[rp + 1] - waterStorage4[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore4 = yMalawiDStore4[PosteriorRange]
+# yMalawiDStore4[yMalawiDStore4 == 'NaN'] = NA
+# yMalawiRStore4 = yMalawiRStore4[PosteriorRange]
+# yMalawiRStore4[yMalawiRStore4 == 'NaN'] = NA
+
+
+
+# Calculate the rolling cumulative storage over the specified period.
+for (rp in RollPeriod:length(yMalawiDStore5)) {
+  yMalawiRStore5[rp] = waterStorage5[rp + 1] - waterStorage5[(rp - RollPeriod + 1)]
+}
+# Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+yMalawiDStore5 = yMalawiDStore5[PosteriorRange]
+yMalawiDStore5[yMalawiDStore5 == 'NaN'] = NA
+yMalawiRStore5 = yMalawiRStore5[PosteriorRange]
+yMalawiRStore5[yMalawiRStore5 == 'NaN'] = NA
+
+
+# # Calculate the rolling cumulative storage over the specified period.
+# for (rp in RollPeriod:length(yMalawiDStore6)) {
+#   yMalawiRStore6[rp] = waterStorage6[rp + 1] - waterStorage6[(rp - RollPeriod + 1)]
+# }
+# # Subset the data for the posterior range and handle 'NaN' values by replacing them with NA.
+# yMalawiDStore6 = yMalawiDStore6[PosteriorRange]
+# yMalawiDStore6[yMalawiDStore6 == 'NaN'] = NA
+# yMalawiRStore6 = yMalawiRStore6[PosteriorRange]
+# yMalawiRStore6[yMalawiRStore6 == 'NaN'] = NA
+
+
+
+```
+
+# Extract precipitation, evaporation, runoff, diversion, and storage data for the posterior range.
+
+```{r}
+#Extract Precipitation data fro Posterior Range
+# yMalawiPrecip1 = as.numeric(MalawiData$yp1.report[PosteriorRange])#report 
+# yMalawiPrecip2 = as.numeric(MalawiData$yp2.Swat_tamu[PosteriorRange])#Swat_tamu
+yMalawiPrecip3 = as.numeric(MalawiData$yp3.chips[PosteriorRange]) #chips
+#yMalawiPrecip4 = as.numeric(MalawiData$yp4.CHIRPS_P[PosteriorRange]) #CHIRPS_P
+yMalawiPrecip5 = as.numeric(MalawiData$yp5.NOAA[PosteriorRange]) #NOAA
+yMalawiPrecip6 = as.numeric(MalawiData$yp6.Terra[PosteriorRange]) #Terra
+yMalawiPrecip7 = as.numeric(MalawiData$yp7.MERRA_2[PosteriorRange]) #MERRA_2
+yMalawiPrecip8 = as.numeric(MalawiData$yp8.ERAS[PosteriorRange]) #ERAS
+# yMalawiPrecip9 = as.numeric(MalawiData$yp9.ERAS2[PosteriorRange]) #ERAS2
+# yMalawiPrecip10= as.numeric(MalawiData$yp10.TRMM[PosteriorRange]) #TRMM
+# yMalawiPrecip11= as.numeric(MalawiData$yp11.CPC_UPP[PosteriorRange]) #CPC_UPP
+yMalawiPrecip12= as.numeric(MalawiData$yp12.CPC_CMORPH[PosteriorRange]) #CPC_CMORPH
+yMalawiPrecip13= as.numeric(MalawiData$yp13.CSF[PosteriorRange]) #CSF
+```
+
+```{r}
+# Extract evaporation data for the posterior range.
+# yMalawiEvap1 = as.numeric(MalawiData$ye1.report[PosteriorRange]) #repor
+# yMalawiEvap2 = as.numeric(MalawiData$ye2.FLDAS[PosteriorRange]) #FLDAS
+yMalawiEvap3 = as.numeric(MalawiData$ye3.Terra[PosteriorRange]) #Terra
+yMalawiEvap4 = as.numeric(MalawiData$ye4.NOAA_rt[PosteriorRange]) #NOAA_rt
+yMalawiEvap5 = as.numeric(MalawiData$ye5.ERAS_rt[PosteriorRange]) #ERAS_rt
+yMalawiEvap6 = as.numeric(MalawiData$ye6.MERRA2_rt[PosteriorRange])#MERRA2_rt
+# yMalawiEvap7 = as.numeric(MalawiData$ye7.GLDAS_rt[PosteriorRange])#GLDAS_rt
+# yMalawiEvap8 = as.numeric(MalawiData$ye8.NOAA_CPC_GLOBAL[PosteriorRange])#NOAA_C
+# yMalawiEvap9=as.numeric(MalawiData$ye9.CSF_evap[PosteriorRange])#CSF_evap
+```
+
+```{r}
+# Extract natural runoff data for the posterior range.
+yMalawiNatRunoff1 = as.numeric(MalawiData$report_nat[PosteriorRange])#report
+#yMalawiNatRunoff2 = as.numeric(MalawiData$GLDAS_nat[PosteriorRange])#GLDAS
+yMalawiNatRunoff3 = as.numeric(MalawiData$Terra_nat[PosteriorRange])#Terra
+yMalawiNatRunoff4 = as.numeric(MalawiData$FLDAS_nat[PosteriorRange])#FLDAS
+
+# Extract outflow data for the posterior range.
+# These are alternative outflow products that will be treated as separate
+# noisy observations of the same latent MalawiOutflow[j] in the BUGS model.
+
+#yMalawiOutflow1 = as.numeric(MalawiData$outflow_r[PosteriorRange])#report
+yMalawiOutflow2 = as.numeric(MalawiData$outflow_Mex1[PosteriorRange])
+yMalawiOutflow3 = as.numeric(MalawiData$outflow_Mex2[PosteriorRange])
+# yMalawiOutflow4 = as.numeric(MalawiData$outflow_calc[PosteriorRange])# outflow_calculated from water level from the report
+# yMalawiOutflow5 = as.numeric(MalawiData$outflow_Liwonde_Lucy[PosteriorRange])# Outflow Liwonde_Lucy
+# yMalawiOutflow6 = as.numeric(MalawiData$outflow_DWR_Calc[PosteriorRange]) #Outflow Mangochi Lucy
+# yMalawiOutflow8 = as.numeric(MalawiData$Outflow_calc_Lucy[PosteriorRange]) # was calculated based on water level Lucy
+#yMalawiOutflow9 = as.numeric(MalawiData$outflow_DWR_Calc[PosteriorRange])# calculated based on DWR water level
+
+# Use the raw Mangochi/DWR series as the primary observed line.
+# This should remain the green plotted line in Script 02.
+yMalawiOutflow7 = as.numeric(MalawiData$outflow_Shire_Mangochi[PosteriorRange])
+
+
+```
+
+#################################################################### 
+
+######4.Call to JAGS################################################ \####################################################################
+
+```{r}
+## Config ##
+# Set configuration variables for the posterior start and end months.
+PosteriorStartMonth = 1
+PosteriorEndMonth = length(PosteriorRange)
+
+```
+
+## Set Input Data to JAGS
+
+```{r}
+# Set input data to be passed into the JAGS model.
+inputDataCoreJAGS = list(
+  "PosteriorStartMonth" = PosteriorStartMonth,
+  "PosteriorEndMonth" = PosteriorEndMonth,
+  "RollPeriod" = RollPeriod,
+  "m" = m,
+  
+  # "yMalawiRStore" = yMalawiRStore,
+  # "yMalawiRStore1" = yMalawiRStore1,
+  # "yMalawiRStore2" = yMalawiRStore2,#
+  # "yMalawiRStore3" = yMalawiRStore3,
+  # "yMalawiRStore4" = yMalawiRStore4,
+  "yMalawiRStore5" = yMalawiRStore5,
+  #"yMalawiRStore6" = yMalawiRStore6,
+  
+  # "yMalawiDStore" = yMalawiDStore,#
+  # "yMalawiDStore1" = yMalawiDStore1,
+  # "yMalawiDStore2" = yMalawiDStore2,  # added this
+  # "yMalawiDStore3" = yMalawiDStore3,
+  # "yMalawiDStore4" = yMalawiDStore4,
+  "yMalawiDStore5" = yMalawiDStore5,
+  #"yMalawiDStore6" = yMalawiDStore6,
+  
+  # 
+  # "waterStorage" = waterStorage, #
+  # "waterStorage1" = waterStorage1,
+  # "waterStorage2" = waterStorage2,#added this
+  # "waterStorage3" = waterStorage3,
+  # "waterStorage4" = waterStorage4,
+  "waterStorage5" = waterStorage5,
+  #"waterStorage6" = waterStorage6,
+  
+  #"yMalawiRStorePrecision" = yMalawiRStorePrecision,  # ADDED
+  #"yMalawiRStore1Precision" = yMalawiRStore1Precision,  # ADDED
+  
+  
+  
+  "PrecipShape" = PrecipShape,
+  "PrecipRate" = PrecipRate,
+  "EvapMean" = EvapMean, 
+  "OutMean"=OutMean,  #added
+  "OutPrecision"=OutPrecision,  #added
+  "EvapPrecision" = EvapPrecision,
+  "NatLogRunoffMean" = NatLogRunoffMean,
+  "NatLogRunoffPrecision" = NatLogRunoffPrecision,
+  # "yMalawiPrecip1" = yMalawiPrecip1,
+  # "yMalawiPrecip2" = yMalawiPrecip2,
+  "yMalawiPrecip3" = yMalawiPrecip3,
+  #"yMalawiPrecip4" = yMalawiPrecip4,
+  "yMalawiPrecip5" = yMalawiPrecip5,
+  "yMalawiPrecip6" = yMalawiPrecip6,
+  "yMalawiPrecip7" = yMalawiPrecip7,
+  "yMalawiPrecip8" = yMalawiPrecip8,
+  # "yMalawiPrecip9" = yMalawiPrecip9,
+  # "yMalawiPrecip10"= yMalawiPrecip10,
+  # "yMalawiPrecip11"= yMalawiPrecip11,
+  "yMalawiPrecip12"= yMalawiPrecip12,
+  "yMalawiPrecip13"= yMalawiPrecip13,
+  
+  # "yMalawiEvap1" = yMalawiEvap1,
+  # "yMalawiEvap2" = yMalawiEvap2,
+  "yMalawiEvap3" = yMalawiEvap3,
+  "yMalawiEvap4" = yMalawiEvap4,
+  "yMalawiEvap5" = yMalawiEvap5,
+  "yMalawiEvap6" = yMalawiEvap6,
+  # "yMalawiEvap7" = yMalawiEvap7,
+  # "yMalawiEvap8" = yMalawiEvap8,
+  # "yMalawiEvap9" = yMalawiEvap9,
+  
+  "yMalawiNatRunoff1" = yMalawiNatRunoff1,
+  #"yMalawiNatRunoff2" = yMalawiNatRunoff2,
+  "yMalawiNatRunoff3" = yMalawiNatRunoff3,
+  "yMalawiNatRunoff4" = yMalawiNatRunoff4,
+  
+  #"yMalawiOutflow1" = yMalawiOutflow1,
+  "yMalawiOutflow2" = yMalawiOutflow2,
+  "yMalawiOutflow3" = yMalawiOutflow3,
+  # "yMalawiOutflow4" = yMalawiOutflow4,
+  # "yMalawiOutflow5" = yMalawiOutflow5,
+  # "yMalawiOutflow6" = yMalawiOutflow6,
+  "yMalawiOutflow7" = yMalawiOutflow7
+  # "yMalawiOutflow8" = yMalawiOutflow8,
+  #"yMalawiOutflow9" = yMalawiOutflow9
+
+)
+```
+
+```{r}
+#Variables that are of interest to us
+ParamsToMonitor=c(
+  "MalawiPrecip",
+  "MalawiEvap",
+  "MalawiNatRunoff",
+  "MalawiOutflow",
+  
+  # "MalawiDStore",
+  # "MalawiDStore1",
+  # "MalawiDStore2",
+  # "MalawiDStore3",
+  # "MalawiDStore4",
+  "MalawiDStore5",
+  #"MalawiDStore6",
+  
+  # "MalawiRStore",
+  # "MalawiRStore1",
+  # "MalawiRStore2",
+  # "MalawiRStore3",
+  # "MalawiRStore4",
+  "MalawiRStore5",
+  #"MalawiRStore6",
+  #"MalawiR1YStore",
+  #"MalawiR5YStore",
+  
+  # "yMalawiDStorePP",
+  # "yMalawiDStore1PP",
+  # "yMalawiDStore2PP",
+  # "yMalawiDStore3PP",
+  # "yMalawiDStore4PP",
+  "yMalawiDStore5PP",
+  #"yMalawiDStore6PP",
+  
+  # "XwaterStorage", #   ADDED
+  # "XwaterStorage1",
+  # "XwaterStorage2",
+  # "XwaterStorage3",
+  # "XwaterStorage4",
+  "XwaterStorage5",
+  #"XwaterStorage6",
+  
+  # "waterStoragePP", #   ADDED
+  # "waterStorage1PP",
+  # "waterStorage2PP",
+  # "waterStorage3PP",
+  # "waterStorage4PP",
+  "waterStorage5PP",
+  #"waterStorage6PP",
+  
+  #"yMalawiR1YStorePP",
+  #"yMalawiR5YStorePP",
+  "MalawiError",
+  # 
+  # "MalawiR6MStore",
+  # "MalawiR6MStore1",
+  # "MalawiR6MStore2",
+  # "MalawiR6MStore3",
+  # "MalawiR6MStore4",
+  "MalawiR6MStore5",
+  #"MalawiR6MStore6",
+    
+  # "yMalawiR6MStorePP",
+  # "yMalawiR6MStore1PP",
+  # "yMalawiR6MStore2PP",
+  # "yMalawiR6MStore3PP",
+  # "yMalawiR6MStore4PP",
+  "yMalawiR6MStore5PP",
+  #"yMalawiR6MStore6PP",
+  
+  ## Bias##
+  # Bias in precipitation data
+  # Precipitation
+   # Precipitation
+  # "yPrecip1Bias",
+  # "yPrecip2Bias",
+  "yPrecip3Bias",
+  #"yPrecip4Bias",
+  "yPrecip5Bias",
+  "yPrecip6Bias",
+  "yPrecip7Bias",
+  "yPrecip8Bias",
+  # "yPrecip9Bias",
+  # "yPrecip10Bias",
+  # "yPrecip11Bias",
+  "yPrecip13Bias",
+  
+  ##Evaporatio/Evaportanspiration
+  ## Evaporation
+  # Bias in evaporation data
+  # "yEvap1Bias",
+  # "yEvap2Bias",
+  "yEvap3Bias",
+  "yEvap4Bias",
+  "yEvap5Bias",
+  "yEvap6Bias",
+  # "yEvap7Bias",
+  # "yEvap8Bias",
+  # "yEvap9Bias",
+
+  # Natural Runoff
+  # Bias in natural runoff data
+  "yNatRunoff1Bias",
+  #"yNatRunoff2Bias",
+  "yNatRunoff3Bias",
+  "yNatRunoff4Bias",
+  
+  # Outflow
+  # Bias in Water outflow
+  #"yOutflow1Bias",
+  "yOutflow2Bias",
+  "yOutflow3Bias",
+  # "yOutflow4Bias",
+  # "yOutflow5Bias",
+  # "yOutflow6Bias",
+  "yOutflow7Bias",
+ # "yOutflow8Bias",
+   #"yOutflow9Bias",
+  
+  # # RStore
+  # # Precision of storage and bias corrections
+  # "yMalawiRStorePrecision",
+  # "yMalawiRStore1Precision",
+  # "yMalawiRStore2Precision",
+  # "yMalawiRStore3Precision",
+  # "yMalawiRStore4Precision",
+  "yMalawiRStore5Precision",
+  #"yMalawiRStore6Precision",
+  
+  
+  # Precip
+  # "yPrecip1Precision",
+  # "yPrecip2Precision",
+  "yPrecip3Precision",
+  #"yPrecip4Precision",
+  "yPrecip5Precision",
+  "yPrecip6Precision",
+  "yPrecip7Precision",
+  "yPrecip8Precision",
+  # "yPrecip9Precision",
+  # "yPrecip10Precision",
+  # "yPrecip11Precision",
+  "yPrecip12Precision",
+  "yPrecip13Precision",
+  
+  # Evap
+  # "yEvap1Precision",
+  # "yEvap2Precision",
+  "yEvap3Precision",
+  "yEvap4Precision",
+  "yEvap5Precision",
+  "yEvap6Precision",
+  # "yEvap7Precision",
+  # "yEvap8Precision",
+  #"yEvap9Precision",
+  
+  # Natural Runoff
+  "yNatRunoff1Precision",
+  #"yNatRunoff2Precision",
+  "yNatRunoff3Precision",
+  "yNatRunoff4Precision",
+  
+  # Outflow
+  #"yOutflow1Precision",
+  "yOutflow2Precision",
+  "yOutflow3Precision",
+  # "yOutflow4Precision",
+  # "yOutflow5Precision",
+  # "yOutflow6Precision",
+  "yOutflow7Precision",
+  # "yOutflow8Precision",
+   #"yOutflow9Precision",
+  
+  #only from arie "yMalawiPrecipPP","yMalawiEvapPP","yMalawiRunoffPP","yMalawiOutflowPP"
+  # "yMalawiPrecip1PP",
+  # "yMalawiPrecip2PP",
+  "yMalawiPrecip3PP",
+  #"yMalawiPrecip4PP",
+  "yMalawiPrecip5PP",
+  "yMalawiPrecip6PP",
+  "yMalawiPrecip7PP",
+  "yMalawiPrecip8PP",
+  # "yMalawiPrecip9PP",
+  # "yMalawiPrecip10PP",
+  # "yMalawiPrecip11PP",
+  "yMalawiPrecip12PP",
+  "yMalawiPrecip13PP",
+  
+  # "yMalawiEvap1PP",
+  # "yMalawiEvap2PP",
+  "yMalawiEvap3PP",
+  "yMalawiEvap4PP",
+  "yMalawiEvap5PP",
+  "yMalawiEvap6PP",
+  # "yMalawiEvap7PP",
+  # "yMalawiEvap8PP",
+  # "yMalawiEvap9PP",
+  
+  "yMalawiNatRunoff1PP",
+  #"yMalawiNatRunoff2PP",
+  "yMalawiNatRunoff3PP",
+  "yMalawiNatRunoff4PP",
+  
+  #"yMalawiOutflow1PP",
+  "yMalawiOutflow2PP",
+  "yMalawiOutflow3PP",
+  # "yMalawiOutflow4PP",
+  # "yMalawiOutflow5PP",
+  # "yMalawiOutflow6PP",
+  "yMalawiOutflow7PP"
+  # "yMalawiOutflow8PP",
+   #"yMalawiOutflow9PP"
+  
+  
+  
+  
+  #"yMalawiPrecipPP","yMalawiEvapPP","yMalawiRunoffPP","yMalawiOutflowPP"
+
+)
+
+```
+
+############################################################# 
+
+############4.Call JAGS \################################### \############################################################
+
+```{r, warning=FALSE}
+# Set the number of iterations for MCMC sampling.
+# halfIters is used once for burn-in and once for posterior sampling.
+# Example: halfIters = 1000 means 1000 burn-in + 1000 sampling = 2000 total.
+halfIters <- 1000 # Use 100000L for full production runs.
+
+total_iters <- halfIters * 2L
+thin_interval <- ceiling(halfIters / 1000)
+
+iter_label <- if (total_iters %% 1000 == 0) {
+  paste0(total_iters / 1000, "k")
+} else {
+  paste0(total_iters, "iter")
+}
+
+run_timestamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+
+run_id <- paste(
+  "Malawi_L2SWBM",
+  data_mode,
+  save_id,
+  paste0(startAnalysisYear, "-", endAnalysisYear),
+  iter_label,
+  paste0("roll", RollPeriod),
+  run_timestamp,
+  sep = "_"
+)
+
+#Console output
+#cat(date(),paste(RollPeriod,' ROLL, ERA5 DATA, 3CHAINS, ',halfIters*2/1000,'K ITERATIONS\n\n', sep=''))
+
+#Progress output
+# Display progress: Adapting the sampler to the model
+cat(date(), 'ADAPTING SAMPLER TO MODEL...')
+# Look into 64 L2S Version &
+#Initializes and adapts the model
+# Initialize the JAGS model
+# - 'file' specifies the path to the JAGS model script ("Mono_bug.R")
+# - 'data' provides the data required by the JAGS model (inputDataCoreJAGS)
+# - 'n.chains' sets the number of MCMC chains (3 chains in this case for parallel sampling)
+
+
+jMod = jags.model(
+  file = file.path(code.dir, "Malawi_Model.bug.R"),
+  data = inputDataCoreJAGS,
+  n.chains = 3
+)
+
+```
+
+```{r}
+#Progress output for burning
+cat(date(),
+    paste0('UPDATE STEP (', halfIters / 1000, 'K BURNIN)...\n'))
+update(jMod, halfIters)
+
+#Sampling
+cat(date(),
+    'SAMPLING... (',
+    halfIters / 50000,
+    'K, THINNING DOWN TO 3K)\n')
+```
+
+```{r }
+
+jSample = coda.samples(
+  jMod,
+  ParamsToMonitor,
+  halfIters,
+  thin_interval,
+  na.rm = TRUE
+)
+
+cat(date(), 'COMPUTING STATS...\n')
+
+```
+
+```{r }
+
+# Compute summary statistics for the sampled MCMC chains
+# - 'jSumStats' contains the means, standard deviations, and quantiles
+# - 'jSumEff' calculates the effective sample size for each parameter
+jSumStats = summary(jSample)
+jSumStats_MSD = jSumStats$statistics[, 1:2] # Extract mean and standard deviation
+jSumStats_Q = jSumStats$quantiles           # Extract quantiles (e.g., 2.5%, 50%, 97.5%)
+jSumEff = effectiveSize(jSample)            # Calculate effective sample size
+
+#Print the output
+# Reorganize the summary data for output
+# - 'rn' stores row names of the summary statistics
+# - 'ro_MSD', 'ro_Q', and 'ro_eff' match row names for combining the stats
+rn = rownames(jSumStats_MSD)
+ro_MSD = match(rn, rownames(jSumStats_MSD))
+ro_Q = match(rn, rownames(jSumStats_Q))
+ro_eff = match(rn, names(jSumEff))
+
+# Combine all summary stats (mean, standard deviation, quantiles, effective sample size)
+jSum = cbind(jSumStats_MSD,
+             jSumStats_Q[ro_Q, ],
+             jSumEff[ro_eff])
+#colnames(jSum)[8] = 'n.eff'
+
+```
+
+```{r}
+# Display progress: Indicating that the workspace is being saved
+cat(date(), "SAVING WORK...\n")
+
+if (export_plots_and_tables) {
+  
+  workspacename <- file.path(
+    rds.dir,
+    paste0(run_id, ".RData")
+  )
+  
+  # Create the folder if it does not already exist
+  dir.create(dirname(workspacename), recursive = TRUE, showWarnings = FALSE)
+  
+  # Save only the objects needed by downstream scripts.
+  # This avoids save.image(), which can save stale objects from old runs.
+  objects_to_save <- c(
+    "run_id",
+    "run_timestamp",
+    "halfIters",
+    "total_iters",
+    "thin_interval",
+    "workspacename",
+    "MalawiData",
+    "jSample",
+    "jSum",
+    "jSumStats",
+    "jSumStats_MSD",
+    "jSumStats_Q",
+    "jSumEff",
+    "startAnalysisYear",
+    "startAnalysisMonth",
+    "endAnalysisYear",
+    "endAnalysisMonth",
+    "PosteriorRange",
+    "RollPeriod",
+    "data_mode",
+    "is_synthetic",
+    "label_prefix",
+    "plot_note",
+    "yMalawiPrecip3",
+    "yMalawiPrecip5",
+    "yMalawiPrecip6",
+    "yMalawiPrecip7",
+    "yMalawiPrecip8",
+    "yMalawiPrecip12",
+    "yMalawiPrecip13",
+    "yMalawiEvap3",
+    "yMalawiEvap4",
+    "yMalawiEvap5",
+    "yMalawiEvap6",
+    "yMalawiNatRunoff1",
+    "yMalawiNatRunoff3",
+    "yMalawiNatRunoff4",
+    "yMalawiOutflow2",
+    "yMalawiOutflow3",
+    "yMalawiOutflow7",
+    "yMalawiRStore5",
+    "waterStorage5"
+  )
+  
+  save(
+    list = objects_to_save,
+    file = workspacename
+  )
+  
+  if (!file.exists(workspacename)) {
+    stop("Workspace save failed. File was not created: ", workspacename)
+  }
+  
+  cat("Saved workspace:\n", workspacename, "\n")
+  
+  # Update workflow_config.json so downstream scripts know exactly which
+  # workspace was produced by this Script 01 run.
+  workflow_config$latest_workspace <- basename(workspacename)
+  workflow_config$latest_workspace_path <- workspacename
+  workflow_config$latest_run_id <- run_id
+  workflow_config$run_timestamp <- run_timestamp
+  workflow_config$halfIters <- halfIters
+  workflow_config$total_iters <- total_iters
+  workflow_config$thin_interval <- thin_interval
+  workflow_config$startAnalysisYear <- startAnalysisYear
+  workflow_config$endAnalysisYear <- endAnalysisYear
+  workflow_config$RollPeriod <- RollPeriod
+  
+  writeLines(
+    rjson::toJSON(workflow_config),
+    file.path(config.dir, "workflow_config.json")
+  )
+  
+  # ALSO save jSum separately
+  saveRDS(jSum, file.path(dirname(workspacename), "jSum.rds"))
+  write.csv(jSum, file.path(dirname(workspacename), "jSum.csv"), row.names = TRUE)
+  
+  # Save raw MCMC samples
+  saveRDS(
+    as.matrix(jSample),
+    file.path(dirname(workspacename), "jSample_Joker.rds")
+  )
+  
+  write.csv(
+    as.matrix(jSample),
+    file.path(dirname(workspacename), "jSample_Joker.csv"),
+    row.names = FALSE
+  )
+}
+
+cat(date(), "DONE!\n")
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.

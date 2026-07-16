@@ -1,0 +1,425 @@
+---
+title: "02 Malawi Copula Back2Back Analysis"
+author: "Rachel Rubanguka Hoops; Updated by Hunter Wilkes"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# 1. Introduction
+
+This script runs the Lake Malawi Copula back-to-back water-level simulation. It is intended to be run after `01_Malawi_Copula.Rmd` has successfully generated `simList.rds` in the Copula output folder.
+
+The script reads the Copula-simulated water-balance components, initializes lake stage using the active L2SWBM input file, calculates monthly lake levels, and saves a back-to-back water-level plot.
+
+# 2. Setup
+
+```{r libraries}
+library(progress)
+library(lubridate)
+library(plyr)
+library(pals)
+library(scales)
+library(sloop)
+library(rjson)
+library(readxl)
+```
+
+```{r user-controls}
+# =========================
+# USER ONLY CHANGES THIS LINE
+# =========================
+main_directory <- "/path/to/Malawi/Copula"
+#main_directory <- "/Users/rrubangu/Library/CloudStorage/Dropbox-UniversityofMichigan/Rachel Hoops/Malawi_Final_Candidate_A/Malawi/Copula"
+
+# Trial name must match the JSON file in params/
+trial_name <- "rvine_1yr_Malawi"
+
+# TRUE  = use the fresh simList.rds created by 01_Malawi_Copula.Rmd
+# FALSE = use older correlation-matched output, if available
+back2back <- TRUE
+
+# Lake area handling:
+constant_lake_area_m2 <- 29600000000
+```
+
+```{r setup-directories-and-config}
+# -------------------------------
+# Project folders
+# -------------------------------
+main.dir   <- main_directory
+code.dir   <- file.path(main.dir, "code")
+data.dir   <- file.path(main.dir, "data")
+params.dir <- file.path(main.dir, "params")
+output.dir <- file.path(main.dir, "output")
+
+# -------------------------------
+# Read L2SWBM workflow config
+# -------------------------------
+workflow_config_path <- file.path(data.dir, "workflow_config.json")
+
+if (!file.exists(workflow_config_path)) {
+  stop("Missing workflow_config.json in Copula data folder: ", workflow_config_path)
+}
+
+workflow_config <- rjson::fromJSON(file = workflow_config_path)
+
+data_mode    <- workflow_config$data_mode
+is_synthetic <- workflow_config$is_synthetic
+label_prefix <- workflow_config$label_prefix
+plot_note    <- workflow_config$plot_note
+
+cat("L2SWBM data mode:", data_mode, "\n")
+
+# -------------------------------
+# Read Copula parameter file
+# -------------------------------
+param_path <- file.path(params.dir, paste0(trial_name, ".json"))
+
+if (!file.exists(param_path)) {
+  stop("No parameter file found with path: ", param_path)
+}
+
+params <- rjson::fromJSON(file = param_path)
+
+# Force output paths to use this Copula project folder
+params$plot.dir <- file.path(output.dir, trial_name, "plots")
+params$rds_objects.dir <- file.path(output.dir, trial_name, "rds_objects")
+
+dir.create(params$plot.dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(params$rds_objects.dir, recursive = TRUE, showWarnings = FALSE)
+
+cat("Using plot directory:\n", params$plot.dir, "\n")
+cat("Using RDS directory:\n", params$rds_objects.dir, "\n")
+```
+
+```{r synthetic-label-helpers}
+synthetic_label <- function(x) {
+  if (isTRUE(is_synthetic)) {
+    paste0(x, " (synthetic)")
+  } else {
+    x
+  }
+}
+
+synthetic_title <- function(x) {
+  if (isTRUE(is_synthetic)) {
+    paste0(x, " (synthetic)")
+  } else {
+    x
+  }
+}
+```
+
+# 3. Load Copula Simulation Inputs
+
+```{r load-sim-list}
+# Select the Copula simulation object.
+if (back2back) {
+  simList_path <- file.path(params$rds_objects.dir, "simList.rds")
+} else {
+  simList_path <- file.path(
+    params$rds_objects.dir,
+    "simListCorrSamplingjSample1970Validation.rds"
+  )
+}
+
+if (!file.exists(simList_path)) {
+  stop("Missing Copula simulation file: ", simList_path)
+}
+
+simList <- readRDS(simList_path)
+
+cat("simList file used:\n", simList_path, "\n")
+cat("simList dimensions:\n")
+print(sapply(simList, dim))
+
+# Use the actual number of simulations in simList.
+# This supports both short test runs and full runs without requiring another user switch.
+params$gen <- ncol(simList[[1]])
+cat("Number of simulation members detected:", params$gen, "\n")
+```
+
+# 4. Load L2SWBM Source Data
+
+```{r read-l2swbm-source-data}
+# The active L2SWBM source file is identified by workflow_config.json.
+L2S_data_spreadsheet_file_path <- file.path(
+  data.dir,
+  workflow_config$input_file
+)
+
+if (!file.exists(L2S_data_spreadsheet_file_path)) {
+  stop("Missing active L2SWBM source file: ", L2S_data_spreadsheet_file_path)
+}
+
+cat("Reading L2SWBM source file:\n", L2S_data_spreadsheet_file_path, "\n")
+
+if (grepl("\\.xlsx$", L2S_data_spreadsheet_file_path, ignore.case = TRUE)) {
+  MalawiData <- readxl::read_excel(
+    L2S_data_spreadsheet_file_path,
+    skip = 8,
+    col_types = "text"
+  )
+} else {
+  MalawiData <- read.csv(
+    L2S_data_spreadsheet_file_path,
+    skip = 8,
+    stringsAsFactors = FALSE
+  )
+}
+
+MalawiData <- as.data.frame(MalawiData[, 1:50])
+
+# Replace blank cells with NA before numeric/date conversion.
+MalawiData[MalawiData == ""] <- NA
+
+# Convert all columns except Date to numeric.
+MalawiData[, -1] <- lapply(MalawiData[, -1], function(x) as.numeric(as.character(x)))
+
+# Convert Date column.
+MalawiData$Date <- as.Date(
+  MalawiData$Date,
+  tryFormats = c("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y")
+)
+
+MalawiData <- MalawiData[!is.na(MalawiData$Date), ]
+```
+
+```{r prepare-lake-stage-data}
+# Column finder handles duplicate Excel-derived names such as DWR_water_level...38.
+find_col <- function(df, base_name) {
+  hit <- grep(paste0("^", base_name, "(\\.\\.\\.[0-9]+)?$"), names(df), value = TRUE)
+  if (length(hit) == 0) stop("Column not found: ", base_name)
+  hit[1]
+}
+
+dwr_col <- find_col(MalawiData, "DWR_water_level")
+
+MalawiData$DWR_water_level <- as.numeric(MalawiData[[dwr_col]])
+
+malawilakestage <- MalawiData[, c("Date", "DWR_water_level")]
+malawilakestage$Date <- as.Date(malawilakestage$Date)
+
+if (all(is.na(malawilakestage$Date))) {
+  stop("Date column is all NA. Check date parsing format.")
+}
+
+cat("Lake-stage source preview:\n")
+print(head(malawilakestage))
+```
+
+# 5. Define Lake Area
+
+```{r define-lake-area}
+# This script needs lake surface area to convert rating-curve outflow from m^3/s
+# to mm/month.
+
+stage2area <- function(x, SSAS = NULL) {
+  rep(constant_lake_area_m2, length(x))
+}
+
+SSAS <- NULL
+cat("Using constant lake area, m^2:", constant_lake_area_m2, "\n")
+```
+
+# 6. Initialize Water Balance Simulation
+
+```{r initialize-water-balance}
+# Use sim_0 and start_month from JSON.
+target_start_date <- as.Date(sprintf("%04d-%02d-01", params$sim_0, params$start_month))
+
+idx <- which(malawilakestage$Date == target_start_date)
+
+if (length(idx) == 0) {
+  idx <- which(
+    malawilakestage$Date >= target_start_date &
+      is.finite(malawilakestage$DWR_water_level)
+  )[1]
+}
+
+if (length(idx) == 0 || is.na(idx)) {
+  idx <- which.min(abs(malawilakestage$Date - target_start_date))
+}
+
+z_0 <- malawilakestage$DWR_water_level[idx][1]
+
+cat("Target start date:", as.character(target_start_date), "\n")
+cat("Stage date used:", as.character(malawilakestage$Date[idx][1]), "\n")
+cat("Starting water level, mm:", z_0, "\n")
+
+if (!is.finite(z_0)) {
+  stop("z_0 is not finite. Check DWR_water_level in the active L2SWBM data file.")
+}
+
+# Convert starting lake level from mm to m because z is modeled in meters.
+z_0 <- z_0 / 1000
+
+z <- matrix(nrow = params$horizon * 12, ncol = params$gen)
+V <- matrix(nrow = params$horizon * 12, ncol = params$gen)
+A <- matrix(nrow = params$horizon * 12, ncol = params$gen)
+Q_mat <- matrix(NA, nrow = params$horizon * 12, ncol = params$gen)
+
+z[1, ] <- z_0
+```
+
+# 7. Calculate Back-to-Back Water Levels
+
+```{r calculate-water-levels}
+pb <- progress_bar$new(
+  format = "  Water Levels Calculator [:bar] :percent (:current/:total)",
+  total = nrow(z) - 1
+)
+
+pb$tick(0)
+
+start_date <- as.Date(sprintf("%04d-%02d-01", params$sim_0, params$start_month))
+
+cat("nrow(z) =", nrow(z), "\n")
+cat("simList dimensions:\n")
+print(sapply(simList, dim))
+
+max_j <- min(nrow(z) - 1, nrow(simList[[1]]))
+
+for (j in 1:max_j) {
+  
+  cur_date <- start_date %m+% months(j - 1)
+  sec_in_month <- as.numeric(difftime(cur_date %m+% months(1), cur_date, units = "secs"))
+  
+  # z is meters; A is m^2. The current version uses a constant lake area.
+  A[j, ] <- stage2area(z[j, ], SSAS = SSAS)
+  
+  # Copula simList components:
+  # Precipitation, evaporation, and error are in mm/month.
+  # Natural runoff is in m3/s and is converted below to mm/month.
+  P_mm   <- simList[[1]][j, ]
+  E_mm   <- simList[[2]][j, ]
+  NR_m3s <- simList[[3]][j, ]
+  ERR_mm <- simList[[4]][j, ]
+  
+  # Convert natural runoff from m3/s to mm/month over lake area.
+  NR_mm <- NR_m3s * sec_in_month / A[j, ] * 1000
+  
+  # Rating-curve outflow: z is meters, Q is m3/s.
+  Q_m3s <- 30.285 * pmax(z[j, ] - 470.8, 0)^(1.9145)
+  Q_mat[j, ] <- Q_m3s
+  
+  # Convert rating-curve outflow from m3/s to mm/month over lake area.
+  div_mm <- Q_m3s * sec_in_month / A[j, ] * 1000
+  
+  # Update lake level in meters.
+  z[j + 1, ] <- z[j, ] + (P_mm - E_mm + NR_mm - div_mm + ERR_mm) / 1000
+  
+  pb$tick()
+}
+```
+
+# 8. Plot Back-to-Back Water Levels
+
+```{r plot-water-levels}
+# Convert z from meters to mm for plotting.
+z_plot_mm <- z * 1000
+
+# Median simulated water level, mm.
+med_mm <- apply(z_plot_mm, 1, median, na.rm = TRUE)
+
+# Observed/reference water level from the active L2SWBM file, mm.
+malawilakestage$obs_mm <- as.numeric(malawilakestage$DWR_water_level)
+
+# Date axis for simulation.
+start_date <- as.Date(sprintf("%04d-%02d-01", params$sim_0, params$start_month))
+date_series <- seq(start_date, by = "month", length.out = nrow(z_plot_mm))
+
+# Align observed/reference values to simulation dates.
+obs_keep <- malawilakestage$Date >= min(date_series) &
+  malawilakestage$Date <= max(date_series)
+obs_dates <- malawilakestage$Date[obs_keep]
+obs_vals  <- malawilakestage$obs_mm[obs_keep]
+
+# Safe y-axis limits.
+y_all <- c(as.vector(z_plot_mm[, 1:min(200, ncol(z_plot_mm))]), obs_vals)
+yl <- range(y_all, na.rm = TRUE)
+pad <- diff(yl) * 0.05
+yl <- c(yl[1] - pad, yl[2] + pad)
+
+plotname <- file.path(params$plot.dir, "B2B_WaterLevels.pdf")
+pdf(file = plotname, height = 6, width = 9, paper = "special")
+
+plot(
+  date_series,
+  z_plot_mm[, 1],
+  type = "n",
+  xlab = "",
+  ylab = "",
+  ylim = yl,
+  axes = FALSE
+)
+
+title(
+  main = synthetic_title("Lake Malawi Back-to-Back Simulated Water Levels"),
+  xlab = substitute(paste(bold("Year"))),
+  ylab = substitute(paste(bold("Water Level (mm)"))),
+  line = 3
+)
+
+if (isTRUE(is_synthetic) && nzchar(plot_note)) {
+  mtext(plot_note, side = 3, line = 0.4, cex = 0.7)
+}
+
+axis.Date(1, at = seq(min(date_series), max(date_series), "years"), label = FALSE, tck = -0.025)
+axis.Date(
+  1,
+  at = date_series[seq(1, length(date_series), 60)],
+  label = year(date_series[seq(1, length(date_series), 60)]),
+  tck = -0.04
+)
+axis(2)
+box()
+
+highlight_sample <- min(25, ncol(z_plot_mm))
+
+# Spaghetti samples.
+for (i in 1:min(200, ncol(z_plot_mm))) {
+  lines(date_series, z_plot_mm[, i], col = "lightgrey", lwd = 2)
+}
+
+# Highlighted sample.
+lines(date_series, z_plot_mm[, highlight_sample], col = "darkgrey", lwd = 4)
+
+# Median simulation.
+lines(date_series, med_mm, col = 2, lwd = 3)
+
+# Observed/reference L2SWBM water level.
+if (length(obs_dates) > 1) {
+  lines(obs_dates, obs_vals, col = "black", lwd = 3)
+}
+
+legend(
+  "topleft",
+  legend = synthetic_label(c(
+    "Copula samples",
+    "Highlighted sample",
+    "Median simulated",
+    "DWR water level"
+  )),
+  lty = c(1, 1, 1, 1),
+  lwd = c(1, 4, 3, 3),
+  col = c("lightgrey", "darkgrey", 2, "black"),
+  bty = "n",
+  cex = 0.85
+)
+
+dev.off()
+
+cat("Saved:", normalizePath(plotname), "\n")
+```
+
+# 9. Complete
+
+```{r completion-message}
+cat("Back-to-back Copula water-level simulation complete.\n")
+cat("Saved plot to:\n", plotname, "\n")
+```

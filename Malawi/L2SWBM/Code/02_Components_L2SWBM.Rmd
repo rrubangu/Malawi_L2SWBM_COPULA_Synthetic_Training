@@ -1,0 +1,816 @@
+---
+title: "02_Component_L2SWBM"
+author: "Rachel Rubanguka Hoops; Updated by Hunter Wilkes"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries}
+library(rjson)
+```
+
+```{r }
+# =========================
+# USER ONLY CHANGES THIS LINE
+# =========================
+main_directory <- "/path/to/Malawi/L2SWBM"
+#main_directory <- "/Users/rrubangu/Library/CloudStorage/Dropbox-UniversityofMichigan/Rachel Hoops/Malawi_Final_Candidate_A/Malawi/L2SWBM"
+```
+
+
+```{r }
+# -------------------- Configuration settings --------------------
+
+workflow_config <- rjson::fromJSON(
+  file = file.path(main_directory, "Config", "workflow_config.json")
+)
+
+data_mode    <- workflow_config$data_mode
+is_synthetic <- workflow_config$is_synthetic
+label_prefix <- workflow_config$label_prefix
+plot_note    <- workflow_config$plot_note
+
+rds.dir <- file.path(
+  main_directory,
+  workflow_config$output_folder,
+  workflow_config$rds_csv_folder
+)
+
+plot.dir <- file.path(
+  main_directory,
+  workflow_config$output_folder,
+  workflow_config$plots_folder
+)
+
+config <- list(
+  wd = rds.dir,
+  plotdir = plot.dir,
+  save_id = "l2swbm",
+  L2SGreyTransparent = "grey",
+  export_plots_and_tables = TRUE,
+
+  # Choose output type: "screen", "png", "pdf", "both"
+  export_type = "png",
+
+  # PNG resolution and figure size
+  fig_width = 12,
+  fig_height = 14,
+  png_res = 300
+)
+
+# -------------------- Choose workspace --------------------
+# This script uses the .RData workspace saved by 01_Malawi_main_L2SWBM_v3.Rmd.
+# The latest .RData file in Malawi_rds_csv_objects is assumed to be the active run.
+
+available_workspaces <- list.files(
+  config$wd,
+  pattern = "\\.RData$",
+  full.names = TRUE
+)
+
+if (!is.null(workflow_config$latest_workspace_path) &&
+    file.exists(workflow_config$latest_workspace_path)) {
+  
+  workspace_to_load <- workflow_config$latest_workspace_path
+  
+} else if (!is.null(workflow_config$latest_workspace)) {
+  
+  candidate_workspace <- file.path(config$wd, workflow_config$latest_workspace)
+  
+  if (file.exists(candidate_workspace)) {
+    workspace_to_load <- candidate_workspace
+  } else {
+    stop(
+      "workflow_config.json points to a latest workspace, but that file does not exist.\n",
+      "Expected file:\n",
+      candidate_workspace,
+      "\n\nThis usually means Script 01 updated workflow_config.json but did not save the .RData file. ",
+      "Rerun Script 01 after adding save(list = objects_to_save, file = workspacename)."
+    )
+  }
+  
+} else {
+  
+  stop(
+    "workflow_config.json does not contain latest_workspace or latest_workspace_path. ",
+    "Rerun Script 01 so it records the workspace produced by the model run."
+  )
+}
+
+expected_data_mode <- data_mode
+
+cat("Data mode from workflow_config.json:", expected_data_mode, "\n")
+cat("Loading workspace:\n", workspace_to_load, "\n\n")
+
+# Load into a temporary environment first so the .RData file cannot overwrite
+# Script 02 objects like config, workflow_config, or workspace_to_load.
+run_env <- new.env(parent = emptyenv())
+loaded_objects <- load(workspace_to_load, envir = run_env)
+
+# Validate loaded data mode before copying objects into the current environment.
+if (exists("data_mode", envir = run_env, inherits = FALSE)) {
+  loaded_data_mode <- get("data_mode", envir = run_env)
+  
+  if (!identical(loaded_data_mode, expected_data_mode)) {
+    stop(
+      "Loaded workspace data_mode does not match workflow_config.json. ",
+      "Expected: ", expected_data_mode, "; loaded workspace has: ", loaded_data_mode,
+      ". Check that Script 01 was run in the intended mode."
+    )
+  }
+}
+
+# Preserve Script 02 plotting configuration before importing loaded objects.
+plot_config <- config
+plot_workflow_config <- workflow_config
+plot_workspace_to_load <- workspace_to_load
+
+# Do not import objects that could overwrite Script 02 controls.
+objects_to_import <- setdiff(
+  loaded_objects,
+  c("config", "workflow_config", "workspace_to_load", "my_path")
+)
+
+list2env(
+  mget(objects_to_import, envir = run_env, inherits = FALSE),
+  envir = .GlobalEnv
+)
+
+# Restore Script 02 controls.
+config <- plot_config
+workflow_config <- plot_workflow_config
+workspace_to_load <- plot_workspace_to_load
+my_path <- workspace_to_load
+
+cat("Loaded workspace:\n", basename(my_path), "\n")
+
+if (exists("run_id")) {
+  cat("Run ID:", run_id, "\n")
+}
+
+if (exists("halfIters") && exists("total_iters") && exists("thin_interval")) {
+  cat(
+    "halfIters:", halfIters,
+    "| total_iters:", total_iters,
+    "| thin_interval:", thin_interval,
+    "\n"
+  )
+}
+
+```
+
+```{r}
+required_loaded_objects <- c(
+  "MalawiData",
+  "jSum",
+  "startAnalysisYear",
+  "startAnalysisMonth",
+  "endAnalysisYear",
+  "endAnalysisMonth",
+  "yMalawiPrecip3",
+  "yMalawiEvap3",
+  "yMalawiNatRunoff3",
+  "yMalawiOutflow2",
+  "yMalawiOutflow3",
+  "yMalawiOutflow7",
+  "yMalawiDStore5"
+)
+
+missing_loaded_objects <- required_loaded_objects[
+  !vapply(required_loaded_objects, exists, logical(1))
+]
+
+if (length(missing_loaded_objects) > 0) {
+  stop(
+    "The loaded workspace is missing required objects: ",
+    paste(missing_loaded_objects, collapse = ", "),
+    ". Rerun Script 01 and confirm objects_to_save includes these objects."
+  )
+}
+```
+
+
+```{r }
+
+#--------------- Define start and end years for the plotting period---------------
+startPlotYear = startAnalysisYear
+startPlotMonth = startAnalysisMonth
+endPlotYear = endAnalysisYear
+endPlotMonth = endAnalysisMonth
+
+# ------------------Define Posterior and Plotting Ranges---------------------------
+post0 = paste(startAnalysisYear, "-", sprintf("%02d", startAnalysisMonth), "-01", sep="")
+postN = paste(endAnalysisYear, "-", sprintf("%02d", endAnalysisMonth), "-01", sep="")
+
+post0ind = which(MalawiData[,1] == post0)
+postNind = which(MalawiData[,1] == postN)
+
+obsvInPost = MalawiData[post0ind:postNind,]
+
+plot0 = paste(startPlotYear, "-", sprintf("%02d", startPlotMonth), "-01", sep="")
+plotN = paste(endPlotYear, "-", sprintf("%02d", endPlotMonth), "-01", sep="")
+
+plot0ind = which(MalawiData[,1] == plot0)
+plotNind = which(MalawiData[,1] == plotN)
+
+datesInPlot = MalawiData$Date[plot0ind:plotNind]
+
+startMo = which(obsvInPost$Date == plot0)
+endMo = which(obsvInPost$Date == plotN)
+
+ylim_choice = 2500
+```
+
+```{r }
+# Set y-axis limits for component plots (e.g., precipitation, evaporation, runoff)
+# This controls the vertical range shown in the plots
+compLimits <- c(-50, 400)
+
+# Labels to show on the y-axis (what numbers appear on the side of the plot)
+compLimitsLabs <- c(0, 100, 200, 300, 400, 500)
+
+# Tick marks for the y-axis (spacing between grid lines)
+# Creates values from -50 to 450 in steps of 50
+compLimitsTicks <- seq(-50, 450, 50)
+
+# Set y-axis limits for storage-related plots (e.g., water level change)
+storeLimits <- c(-650, 650)
+
+
+# Create a sequence of years for labeling the x-axis
+# Example: 1989, 1990, 1991, ..., 2017
+years_seq <- seq(startAnalysisYear, endAnalysisYear, by = 1)
+
+# Create matching positions for each year along the x-axis (months)
+# This spreads the years evenly across the full time period
+months_seq <- seq(startMo, endMo, length.out = length(years_seq))
+```
+
+```{r }
+
+# -------------------- Helper functions --------------------
+
+open_plot_device <- function(file_stub,
+                             plotdir = config$plotdir,
+                             export_type = config$export_type,
+                             fig_width = config$fig_width,
+                             fig_height = config$fig_height,
+                             png_res = config$png_res) {
+
+  if (!dir.exists(plotdir)) dir.create(plotdir, recursive = TRUE)
+
+  if (export_type %in% c("pdf", "both")) {
+    pdf(file = file.path(plotdir, paste0(file_stub, ".pdf")),
+        width = fig_width, height = fig_height)
+  }
+
+  if (export_type %in% c("png", "both")) {
+    png(filename = file.path(plotdir, paste0(file_stub, ".png")),
+        width = fig_width, height = fig_height, units = "in", res = png_res)
+  }
+}
+
+close_plot_device <- function(export_type = config$export_type) {
+  if (export_type == "pdf") {
+    dev.off()
+  } else if (export_type == "png") {
+    dev.off()
+  } else if (export_type == "both") {
+    dev.off()
+    dev.off()
+  }
+}
+
+set_panel_layout <- function() {
+  par(mfrow = c(5,1))
+  par(mar = c(0,0,0,0))
+  par(oma = c(5,4,3,4))
+}
+
+
+get_polygon_xy <- function(base_name, startMo, endMo, jSum) {
+  xpol <- c(startMo:endMo, endMo:startMo)
+  ypol <- c(
+    jSum[paste(base_name, "[", startMo:endMo, "]", sep = ""), 3],
+    jSum[paste(base_name, "[", endMo:startMo, "]", sep = ""), 7]
+  )
+  list(xpol = xpol, ypol = ypol)
+}
+
+draw_empty_panel <- function(xlim_vals, ylim_vals) {
+  plot(c(0), c(0),
+       type = "n", col = 8, lwd = 3,
+       axes = FALSE, xlim = xlim_vals, ylim = ylim_vals)
+}
+
+draw_lines_from_list <- function(line_list) {
+  for (i in seq_along(line_list)) {
+    this_line <- line_list[[i]]
+    lines(startMo:endMo,
+          this_line$y[startMo:endMo],
+          col = this_line$col,
+          lwd = this_line$lwd,
+          lty = this_line$lty)
+  }
+}
+
+# # draw_ribbon <- function(xpol, ypol, fill_col = config$L2SGreyTransparent) {
+# #   polygon(x = xpol, y = ypol, col = fill_col, border = fill_col)
+# # }
+draw_ribbon <- function(xpol, ypol, fill_col = config$L2SGreyTransparent) {
+  polygon(
+    x = xpol,
+    y = ypol,
+    col = fill_col,
+    border = "grey",
+    lwd = 1
+  )
+}
+
+
+add_bottom_ticks_no_labels <- function() {
+  axis(1, at = seq(startMo, endMo, 12), labels = FALSE)
+}
+
+add_bottom_year_axis <- function() {
+  axis(1, at = months_seq, labels = years_seq, cex.axis = 0.9)
+}
+
+add_left_axis <- function() {
+  axis(2, cex.axis = 0.9)
+}
+
+add_right_axis <- function() {
+  axis(4, cex.axis = 0.9)
+}
+
+draw_legend_custom <- function(legend_args) {
+  do.call(legend, legend_args)
+}
+
+# Properly labels synthetic plots
+add_workflow_note <- function() {
+  if (isTRUE(is_synthetic) && nzchar(plot_note)) {
+    mtext(
+      plot_note,
+      side = 1,
+      outer = TRUE,
+      line = 2.5,
+      cex = 0.7
+    )
+  }
+}
+
+synthetic_label <- function(x) {
+  if (isTRUE(is_synthetic)) {
+    paste0(x, " (synthetic)")
+  } else {
+    x
+  }
+}
+
+synthetic_title <- function(x) {
+  if (isTRUE(is_synthetic)) {
+    paste0(x, " (synthetic)")
+  } else {
+    x
+  }
+}
+
+legend_cex <- if (isTRUE(is_synthetic)) 0.65 else 0.8
+
+```
+
+
+
+
+
+
+# Precipitation
+```{r }
+
+plot_precip_panel <- function(add_title = FALSE) {
+
+  poly_vals <- get_polygon_xy("MalawiPrecip", startMo, endMo, jSum)
+
+  draw_empty_panel(xlim_vals = c(startMo, endMo), ylim_vals = c(0, 800))
+
+  precip_lines <- list(
+    list(y = yMalawiPrecip3,  col = "pink",   lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip5,  col = "orange", lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip6,  col = "red",    lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip7,  col = "cyan",   lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip8,  col = "purple", lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip12, col = "navy",   lwd = 1.25, lty = 1),
+    list(y = yMalawiPrecip13, col = "yellow", lwd = 1.25, lty = 1)
+  )
+
+  draw_ribbon(poly_vals$xpol, poly_vals$ypol)
+
+  lower <- jSum[paste0("MalawiPrecip[", startMo:endMo, "]"), "2.5%"]
+  upper <- jSum[paste0("MalawiPrecip[", startMo:endMo, "]"), "97.5%"]
+
+  lines(startMo:endMo, lower, col = "grey", lwd = 1.5)
+  lines(startMo:endMo, upper, col = "grey", lwd = 1.5)
+
+  draw_lines_from_list(precip_lines)
+
+  axis(2, labels = TRUE, cex.axis = 0.9)
+  mtext("Precip mm/mo", side = 4, line = 2.5, cex = 0.8)
+
+  if (add_title) {
+    add_bottom_year_axis()
+    mtext(synthetic_title("Lake Malawi Precipitation"), side = 3, line = 1, cex = 2)
+  } else {
+    add_bottom_ticks_no_labels()
+  }
+
+  draw_legend_custom(list(
+    x = "topleft",
+    legend = synthetic_label(c(
+      "CHIRPS Pentad", "NOAA", "TerraClimate", "MERRA2", "ERA5",
+      "CPC CMORPH", "CFS", "L2SWBM"
+      )),
+    bty = "n",
+    ncol = 6,
+    pch = c(NA,NA,NA,NA,NA,NA,NA,22),
+    pt.bg = c(NA,NA,NA,NA,NA,NA,NA,config$L2SGreyTransparent),
+    lty = c(1,1,1,1,1,1,1,0),
+    col = c("pink","orange","red","cyan","purple","navy","yellow","grey"),
+    pt.cex = 1.2,
+    cex = legend_cex,
+    x.intersp = 0.4,
+    y.intersp = 0.7,
+    inset = c(0,0.05)
+  ))
+
+  box()
+}
+
+```
+
+
+#Evaporation
+```{r }
+
+plot_evap_panel <- function(add_title = FALSE) {
+
+  poly_vals <- get_polygon_xy("MalawiEvap", startMo, endMo, jSum)
+
+  draw_empty_panel(xlim_vals = c(startMo, endMo), ylim_vals = c(50, 250))
+
+  evap_lines <- list(
+    list(y = yMalawiEvap3, col = "red",    lwd = 1.25, lty = 1),
+    list(y = yMalawiEvap4, col = "orange", lwd = 1.25, lty = 1),
+    list(y = yMalawiEvap5, col = "purple", lwd = 1.25, lty = 1),
+    list(y = yMalawiEvap6, col = "cyan",   lwd = 1.25, lty = 1)
+  )
+
+  draw_ribbon(poly_vals$xpol, poly_vals$ypol)
+
+  lower <- jSum[paste0("MalawiEvap[", startMo:endMo, "]"), "2.5%"]
+  upper <- jSum[paste0("MalawiEvap[", startMo:endMo, "]"), "97.5%"]
+
+  lines(startMo:endMo, lower, col = "grey", lwd = 1.5)
+  lines(startMo:endMo, upper, col = "grey", lwd = 1.5)
+
+  draw_lines_from_list(evap_lines)
+
+  axis(4, cex.axis = 0.9)
+  mtext("Evap mm/mo", side = 2, line = 2.5, cex = 0.8)
+
+  if (add_title) {
+    add_bottom_year_axis()
+    mtext(synthetic_title("Lake Malawi Evaporation"), side = 3, line = 1, cex = 2)
+  } else {
+    add_bottom_ticks_no_labels()
+  }
+
+  draw_legend_custom(list(
+    x = "topleft",
+    legend = synthetic_label(c(
+      "TerraClimate", "NOAA_ETa", "ERA5_ETa", "MERRA2_ETa", "L2SWBM"
+    )),
+    bty = "n",
+    ncol = 5,
+    pch = c(NA,NA,NA,NA,22),
+    pt.bg = c(NA,NA,NA,NA,config$L2SGreyTransparent),
+    lty = c(1,1,1,1,0),
+    col = c("red","orange","purple","cyan","grey"),
+    pt.cex = 1.2,
+    cex = legend_cex,
+    x.intersp = 0.4,
+    y.intersp = 0.7,
+    inset = c(0,0,0,0.05)
+  ))
+
+  box()
+}
+
+```
+
+
+#Natural runoff
+```{r }
+
+plot_natrunoff_panel <- function(add_title = FALSE) {
+
+  poly_vals <- get_polygon_xy("MalawiNatRunoff", startMo, endMo, jSum)
+
+  draw_empty_panel(xlim_vals = c(startMo, endMo), ylim_vals = c(0, 400))
+
+  natrun_lines <- list(
+    list(y = yMalawiNatRunoff3, col = "red",   lwd = 1.25, lty = 1),
+    list(y = yMalawiNatRunoff4, col = "green", lwd = 1.25, lty = 1)
+  )
+
+  draw_ribbon(poly_vals$xpol, poly_vals$ypol)
+
+  lower <- jSum[paste0("MalawiNatRunoff[", startMo:endMo, "]"), "2.5%"]
+  upper <- jSum[paste0("MalawiNatRunoff[", startMo:endMo, "]"), "97.5%"]
+
+  lines(startMo:endMo, lower, col = "grey", lwd = 1.5)
+  lines(startMo:endMo, upper, col = "grey", lwd = 1.5)
+
+  draw_lines_from_list(natrun_lines)
+
+  axis(2, cex.axis = 0.9)
+  mtext("Nat Runoff mm/mo", side = 4, line = 2.5, cex = 0.8)
+
+  if (add_title) {
+    add_bottom_year_axis()
+    mtext(synthetic_title("Lake Malawi Natural Runoff"), side = 3, line = 1, cex = 2)
+  } else {
+    add_bottom_ticks_no_labels()
+  }
+
+  draw_legend_custom(list(
+    x = "topleft",
+    legend = synthetic_label(c(
+      "TerraClimate", "FLDAS", "L2SWBM"
+    )),
+    bty = "n",
+    ncol = 4,
+    pch = c(NA,NA,22),
+    pt.bg = c(NA,NA,config$L2SGreyTransparent),
+    lty = c(1,1,0),
+    col = c("red","green","grey"),
+    pt.cex = 1.2,
+    cex = legend_cex,
+    x.intersp = 0.4,
+    y.intersp = 0.7,
+    inset = c(0,0,0.05)
+  ))
+
+  box()
+}
+```
+
+
+#Outflow
+```{r }
+plot_outflow_panel <- function(add_title = FALSE, left_axis = FALSE) {
+
+  poly_vals <- get_polygon_xy("MalawiOutflow", startMo, endMo, jSum)
+
+  draw_empty_panel(xlim_vals = c(startMo, endMo), ylim_vals = c(0, 150))
+
+  # Plot the observed outflow products used in the blended outflow likelihood.
+  # Keep raw Shire/Mangochi DWR as the green line.
+  outflow_plot_values <- if (exists("yMalawiOutflow7_raw")) {
+    yMalawiOutflow7_raw
+  } else {
+    yMalawiOutflow7
+  }
+  
+  outflow_lines <- list(
+    list(y = yMalawiOutflow2,     col = "orange", lwd = 1.25, lty = 1),
+    list(y = yMalawiOutflow3,     col = "blue",   lwd = 1.25, lty = 1),
+    list(y = outflow_plot_values, col = "green",  lwd = 1.25, lty = 1)
+  )
+
+  draw_ribbon(poly_vals$xpol, poly_vals$ypol)
+
+  lower <- jSum[paste0("MalawiOutflow[", startMo:endMo, "]"), "2.5%"]
+  upper <- jSum[paste0("MalawiOutflow[", startMo:endMo, "]"), "97.5%"]
+
+  lines(startMo:endMo, lower, col = "grey", lwd = 1.5)
+  lines(startMo:endMo, upper, col = "grey", lwd = 1.5)
+
+  draw_lines_from_list(outflow_lines)
+
+  if (left_axis) {
+    axis(2, cex.axis = 0.9)
+  } else {
+    axis(4, at = compLimitsLabs, cex.axis = 0.9)
+  }
+
+  mtext("Outflow mm/mo", side = 2, line = 2.5, cex = 0.8)
+
+  if (add_title) {
+    add_bottom_year_axis()
+    mtext(synthetic_title("Lake Malawi Outflow"), side = 3, line = 1, cex = 2)
+  } else {
+    add_bottom_ticks_no_labels()
+  }
+
+  draw_legend_custom(list(
+    x = "topleft",
+    legend = synthetic_label(c(
+      "Mex1", "Mex2", "Mangochi_DWR", "L2SWBM"
+    )),
+    bty = "n",
+    ncol = 4,
+    pch = c(NA, NA, NA, 22),
+    pt.bg = c(NA, NA, NA, config$L2SGreyTransparent),
+    lty = c(1, 1, 1, 0),
+    col = c("orange", "blue", "green", "grey"),
+    pt.cex = 1.2,
+    cex = legend_cex,
+    x.intersp = 0.4,
+    y.intersp = 0.7,
+    inset = c(0,0,0.05)
+  ))
+
+  box()
+}
+
+```
+
+
+#Dstore
+```{r }
+plot_dstore_panel <- function(add_title = FALSE, text_cex = 0.8) {
+
+  poly_vals <- get_polygon_xy("MalawiDStore5", startMo, endMo, jSum)
+
+  draw_empty_panel(xlim_vals = c(startMo, endMo), ylim_vals = c(-1000, 1200))
+
+  dstore_lines <- list(
+    list(y = yMalawiDStore5, col = "black", lwd = 1.25, lty = 1)
+  )
+
+  draw_ribbon(poly_vals$xpol, poly_vals$ypol)
+
+  lower <- jSum[paste0("MalawiDStore5[", startMo:endMo, "]"), "2.5%"]
+  upper <- jSum[paste0("MalawiDStore5[", startMo:endMo, "]"), "97.5%"]
+
+  lines(startMo:endMo, lower, col = "grey", lwd = 1.5)
+  lines(startMo:endMo, upper, col = "grey", lwd = 1.5)
+
+  draw_lines_from_list(dstore_lines)
+
+  axis(2, cex.axis = 0.9)
+  mtext(" mm", side = 2, line = 2, cex = 0.8)
+  axis(2, cex.axis = 0.9)
+  mtext("Monthly change in water storage", side = 4, line = 1, cex = text_cex)
+
+  add_bottom_year_axis()
+
+  if (add_title) {
+    mtext(synthetic_title("Lake Malawi Water Level Change"), side = 3, line = 1, cex = 2)
+  }
+
+  draw_legend_custom(list(
+    x = "topleft",
+    legend = synthetic_label(c(
+      "DWR", "L2SWBM"
+    )),
+    bty = "n",
+    ncol = 2,
+    pch = c(NA,22),
+    pt.bg = c(NA,config$L2SGreyTransparent),
+    lty = c(1,0),
+    col = c("black","grey"),
+    pt.cex = 1.2,
+    cex = legend_cex,
+    x.intersp = 0.4,
+    y.intersp = 0.7,
+    inset = c(0,0.05)
+  ))
+
+  box()
+}
+
+```
+
+
+
+```{r }
+
+# -------------------- Plot 1: All Components In One --------------------
+plot_all_components <- function() {
+  set_panel_layout()
+  plot_precip_panel(add_title = FALSE)
+  plot_evap_panel(add_title = FALSE)
+  plot_natrunoff_panel(add_title = FALSE)
+  plot_outflow_panel(add_title = FALSE, left_axis = FALSE)
+  plot_dstore_panel(add_title = FALSE, text_cex = 0.5)
+  add_workflow_note() # adds note to plot if data is synthetic
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("Components_L2SWBM_All_Components")
+}
+plot_all_components()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
+```{r }
+
+# -------------------- Plot 2: Precipitation --------------------
+plot_precip_only <- function() {
+  set_panel_layout()
+  plot_precip_panel(add_title = TRUE)
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("Precip_L2SWBM_Plots")
+}
+plot_precip_only()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
+
+```{r }
+
+# -------------------- Plot 3: Evaporation --------------------
+plot_evap_only <- function() {
+  set_panel_layout()
+  plot_evap_panel(add_title = TRUE)
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("Evap_L2SWBM_Plots")
+}
+plot_evap_only()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
+
+```{r }
+
+# -------------------- Plot 4: Natural Runoff --------------------
+plot_natrunoff_only <- function() {
+  set_panel_layout()
+  plot_natrunoff_panel(add_title = TRUE)
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("NatRun_L2SWBM_Plots")
+}
+plot_natrunoff_only()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
+
+```{r }
+
+# -------------------- Plot 5: Outflow --------------------
+plot_outflow_only <- function() {
+  set_panel_layout()
+  plot_outflow_panel(add_title = TRUE, left_axis = TRUE)
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("Outflow_L2SWBM_Plots")
+}
+plot_outflow_only()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
+
+
+
+```{r }
+
+
+# -------------------- Plot 6: Water Level Change --------------------
+plot_dstore_only <- function() {
+  set_panel_layout()
+  plot_dstore_panel(add_title = TRUE, text_cex = 0.55)
+}
+
+if (config$export_plots_and_tables) {
+  open_plot_device("WaterLevelChange_L2SWBM_Plots")
+}
+plot_dstore_only()
+if (config$export_plots_and_tables && config$export_type != "screen") {
+  close_plot_device()
+}
+```
+
